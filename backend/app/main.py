@@ -95,7 +95,9 @@ async def validation_handler(_request: Request, exc: RequestValidationError):
     for err in exc.errors():
         field = ".".join(str(p) for p in err.get("loc", []) if p != "body")
         msg = err.get("msg", "valor inválido")
-        if field == "url":
+        if field == "url" and err.get("type") == "value_error":
+            msg = msg.removeprefix("Value error, ")
+        elif field == "url":
             msg = "La URL no tiene un formato válido. Ejemplo: https://tudominio.cl"
         messages.append(msg)
     return JSONResponse({"detail": " ".join(dict.fromkeys(messages)) or "Datos inválidos."}, status_code=422)

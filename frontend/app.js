@@ -7,7 +7,7 @@ const STATUS_LABELS = {
   CUMPLE: 'Sin brechas observadas', BRECHA: 'Posible brecha', ALERTA: 'Revisar',
   NO_CONCLUYENTE: 'No concluyente', NO_APLICA: 'No aplica', INFORMATIVO: 'Informativo',
 };
-const state = { user: null, audit: null, tokens: new Map(), authMode: 'login' };
+const state = { user: null, audit: null, tokens: new Map(), authMode: 'login', pendingEmail: null, resendTimer: null };
 const $ = (id) => document.getElementById(id);
 
 // ------------------------------------------------------------------ API
@@ -514,43 +514,135 @@ async function openAuditDetail(auditId) {
 function setAuthMode(mode) {
   state.authMode = mode;
   const register = mode === 'register';
-  $('authTitle').textContent = register ? 'Crear cuenta' : 'Ingresar';
-  $('authSubmit').textContent = register ? 'Crear cuenta' : 'Ingresar';
-  $('authSwitch').textContent = register ? 'Ya tengo cuenta' : 'Crear una cuenta';
+  const verifying = mode === 'verify';
+  $('authTitle').textContent = verifying ? 'Confirma tu correo' : (register ? 'Crear cuenta' : 'Ingresar');
+  $('authSubmit').textContent = verifying ? 'Verificar' : (register ? 'Enviar código' : 'Ingresar');
+  $('authSwitch').textContent = verifying ? 'Cambiar correo' : (register ? 'Ya tengo cuenta' : 'Crear una cuenta');
+  $('authHelp').textContent = register
+    ? 'Te enviaremos un código a tu correo para confirmar que es tuyo.'
+    : 'Con una cuenta, tus análisis quedan en un historial privado.';
+  show($('authHelp'), !verifying);
+  show($('credentialsStep'), !verifying);
+  show($('verifyStep'), verifying);
   $('authPassword').autocomplete = register ? 'new-password' : 'current-password';
   show($('pwHelp'), register);
   show($('privacyWrap'), register);
   message($('authError'), '');
+  if (!verifying) stopResendTimer();
 }
 
 function openAuth(mode = 'login') {
   $('authForm').reset();
+  state.pendingEmail = null;
   setAuthMode(mode);
   $('authDialog').showModal();
   $('authEmail').focus();
 }
 
-async function onAuthSubmit(event) {
-  event.preventDefault();
+function stopResendTimer() {
+  if (state.resendTimer) clearInterval(state.resendTimer);
+  state.resendTimer = null;
+  $('resendTimer').textContent = '';
+  $('btnResendCode').disabled = false;
+}
+
+// Evita pedir códigos seguidos: el botón se habilita cuando el servidor lo permite.
+function startResendTimer(seconds) {
+  stopResendTimer();
+  let left = Math.max(1, Math.round(seconds));
+  $('btnResendCode').disabled = true;
+  $('resendTimer').textContent = `Podrás pedir otro en ${left} s`;
+  state.resendTimer = setInterval(() => {
+    left -= 1;
+    if (left <= 0) { stopResendTimer(); return; }
+    $('resendTimer').textContent = `Podrás pedir otro en ${left} s`;
+  }, 1000);
+}
+
+function showVerifyStep(data) {
+  state.pendingEmail = data.email;
+  $('verifyEmail').textContent = data.email;
+  $('verifyMinutes').textContent = String(data.expires_in_minutes);
+  $('verifyCode').value = '';
+  setAuthMode('verify');
+  startResendTimer(data.resend_after_seconds);
+  $('verifyCode').focus();
+}
+
+async function finishLogin(user) {
+  state.user = user;
+  state.pendingEmail = null;
+  stopResendTimer();
+  $('authDialog').close();
+  renderSession();
+  await unlockCurrentAudit();
+}
+
+async function submitCredentials(register) {
   const email = $('authEmail').value.trim();
   const password = $('authPassword').value;
   if (!email || !password) { message($('authError'), 'Completa el correo y la contraseña.', 'error'); return; }
-  const register = state.authMode === 'register';
   if (register && !$('acceptPrivacy').checked) { message($('authError'), 'Debes aceptar la política de privacidad.', 'error'); return; }
+  try {
+    if (register) {
+      showVerifyStep(await api('/auth/register', { method: 'POST', body: { email, password, accept_privacy: true } }));
+    } else {
+      await finishLogin(await api('/auth/login', { method: 'POST', body: { email, password } }));
+    }
+  } finally {
+    $('authPassword').value = '';
+  }
+}
+
+async function submitCode() {
+  const code = $('verifyCode').value.replace(/\D/g, '');
+  if (code.length !== 6) { message($('authError'), 'Ingresa los 6 dígitos del código.', 'error'); $('verifyCode').focus(); return; }
+  try {
+    await finishLogin(await api('/auth/verify', { method: 'POST', body: { email: state.pendingEmail, code } }));
+  } catch (err) {
+    // Si el registro se anuló (código vencido o demasiados intentos) se vuelve al formulario.
+    if (/vuelve a crear|venci/i.test(err.message)) {
+      setAuthMode('register');
+      $('authEmail').value = state.pendingEmail || '';
+    }
+    throw err;
+  }
+}
+
+async function onAuthSubmit(event) {
+  event.preventDefault();
   $('authSubmit').disabled = true;
   try {
-    const path = register ? '/auth/register' : '/auth/login';
-    const body = register ? { email, password, accept_privacy: true } : { email, password };
-    state.user = await api(path, { method: 'POST', body });
-    $('authDialog').close();
-    renderSession();
-    await unlockCurrentAudit();
+    if (state.authMode === 'verify') await submitCode();
+    else await submitCredentials(state.authMode === 'register');
   } catch (err) {
     message($('authError'), err.message, 'error');
   } finally {
     $('authSubmit').disabled = false;
-    $('authPassword').value = '';
   }
+}
+
+async function onResendCode() {
+  if (!state.pendingEmail) return;
+  $('btnResendCode').disabled = true;
+  try {
+    const data = await api('/auth/resend-code', { method: 'POST', body: { email: state.pendingEmail } });
+    message($('authError'), 'Te enviamos un código nuevo. El anterior ya no sirve.', 'ok');
+    startResendTimer(data.resend_after_seconds);
+  } catch (err) {
+    message($('authError'), err.message, 'error');
+    $('btnResendCode').disabled = false;
+  }
+}
+
+function onAuthSwitch() {
+  if (state.authMode === 'verify') {
+    setAuthMode('register');
+    $('authEmail').value = state.pendingEmail || '';
+    $('authEmail').focus();
+    return;
+  }
+  setAuthMode(state.authMode === 'login' ? 'register' : 'login');
 }
 
 // Tras registrarse o iniciar sesión, el análisis hecho como invitado pasa a la cuenta
@@ -605,8 +697,11 @@ document.addEventListener('DOMContentLoaded', () => {
   $('deleteAccountForm').addEventListener('submit', (event) => { void onDeleteAccount(event); });
   $('btnLogin').addEventListener('click', () => openAuth('login'));
   $('btnLogout').addEventListener('click', () => { void onLogout(); });
-  $('authSwitch').addEventListener('click', () => setAuthMode(state.authMode === 'login' ? 'register' : 'login'));
-  $('authCancel').addEventListener('click', () => $('authDialog').close());
+  $('authSwitch').addEventListener('click', onAuthSwitch);
+  $('btnResendCode').addEventListener('click', () => { void onResendCode(); });
+  $('authDialog').addEventListener('close', stopResendTimer);
+  $('verifyCode').addEventListener('input', () => { $('verifyCode').value = $('verifyCode').value.replace(/\D/g, '').slice(0, 6); });
+  $('authCancel').addEventListener('click', () => { stopResendTimer(); $('authDialog').close(); });
   $('authForm').addEventListener('submit', (event) => { void onAuthSubmit(event); });
   void refreshSession();
 });

@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light dark">
   <title>EBMPrivatyScan: diagnóstico de privacidad web</title>
-  <link rel="stylesheet" href="styles.css?v=2.5">
-  <script src="app.js?v=2.5" defer></script>
+  <link rel="stylesheet" href="styles.css?v=2.7">
+  <script src="app.js?v=2.7" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Saltar al contenido</a>
@@ -211,15 +211,28 @@
     <form id="authForm" method="dialog" novalidate>
       <h2 id="authTitle">Ingresar</h2>
       <p class="help" id="authHelp">Con una cuenta, tus análisis quedan en un historial privado.</p>
-      <label for="authEmail" class="field-label">Correo</label>
-      <input type="email" id="authEmail" autocomplete="email" required maxlength="254">
-      <label for="authPassword" class="field-label">Contraseña</label>
-      <input type="password" id="authPassword" autocomplete="current-password" required maxlength="128" aria-describedby="pwHelp">
-      <p class="help" id="pwHelp" hidden>Mínimo 10 caracteres, con mayúsculas, minúsculas y un número.</p>
-      <label class="check" id="privacyWrap" hidden>
-        <input type="checkbox" id="acceptPrivacy">
-        <span>Leí y acepto la <a href="privacidad.html" target="_blank" rel="noopener">política de privacidad</a> de la plataforma.</span>
-      </label>
+      <div id="credentialsStep">
+        <label for="authEmail" class="field-label">Correo</label>
+        <input type="email" id="authEmail" autocomplete="email" required maxlength="254">
+        <label for="authPassword" class="field-label">Contraseña</label>
+        <input type="password" id="authPassword" autocomplete="current-password" required maxlength="128" aria-describedby="pwHelp">
+        <p class="help" id="pwHelp" hidden>Mínimo 10 caracteres, con mayúsculas, minúsculas y un número.</p>
+        <label class="check" id="privacyWrap" hidden>
+          <input type="checkbox" id="acceptPrivacy">
+          <span>Leí y acepto la <a href="privacidad.html" target="_blank" rel="noopener">política de privacidad</a> de la plataforma.</span>
+        </label>
+      </div>
+      <div id="verifyStep" hidden>
+        <p class="notice" id="verifySent">Te enviamos un código de 6 dígitos a <strong id="verifyEmail"></strong>. Revisa también la carpeta de spam.</p>
+        <label for="verifyCode" class="field-label">Código de verificación</label>
+        <input type="text" id="verifyCode" class="code-input" inputmode="numeric" autocomplete="one-time-code"
+               pattern="[0-9]{6}" maxlength="6" aria-describedby="verifyHelp">
+        <p class="help" id="verifyHelp">El código vence en <span id="verifyMinutes">15</span> minutos. Sin él, la cuenta no se crea.</p>
+        <p class="help resend-row">
+          <button type="button" class="btn btn-link" id="btnResendCode">Reenviar código</button>
+          <span id="resendTimer" aria-live="polite"></span>
+        </p>
+      </div>
       <p id="authError" class="notice notice-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button type="button" class="btn btn-link" id="authSwitch">Crear una cuenta</button>

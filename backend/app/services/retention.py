@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from ..models.audit import AuditRecord
+from ..models.audit import AuditRecord, PendingRegistration
 
 logger = logging.getLogger(__name__)
 
@@ -14,7 +14,9 @@ def purge_expired(db: Session) -> int:
     expired = db.query(AuditRecord).filter(AuditRecord.expires_at < now).all()
     for audit in expired:
         db.delete(audit)  # elimina en cascada sus hallazgos
-    if expired:
+    # Registros sin confirmar: se borran al vencer el código (minimización de datos).
+    pending = db.query(PendingRegistration).filter(PendingRegistration.expires_at < now).delete()
+    if expired or pending:
         db.commit()
-        logger.info("Retención: %d auditoría(s) vencida(s) eliminada(s).", len(expired))
+        logger.info("Retención: %d auditoría(s) y %d registro(s) sin confirmar eliminados.", len(expired), pending)
     return len(expired)
