@@ -32,6 +32,10 @@ from ..security import (
     get_optional_user,
     hash_password,
     hash_verification_code,
+    normalize_cl_mobile,
+    normalize_company,
+    normalize_full_name,
+    normalize_rut,
     new_verification_code,
     normalize_email,
     rate_limiter,
@@ -49,6 +53,10 @@ class RegisterRequest(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(max_length=128)
     accept_privacy: bool = False
+    full_name: str = Field(default="", max_length=120)
+    rut: str = Field(default="", max_length=14)
+    phone: str = Field(default="", max_length=20)
+    company: str = Field(default="", max_length=120)
 
 
 class VerifyRequest(BaseModel):
@@ -84,7 +92,9 @@ class DeleteAccountRequest(BaseModel):
 
 
 def user_public(user: User) -> dict:
-    return {"id": user.id, "email": user.email, "role": user.role, "created_at": as_aware(user.created_at)}
+    """Datos de la propia cuenta (nunca la contraseña ni su hash)."""
+    return {"id": user.id, "email": user.email, "role": user.role, "created_at": as_aware(user.created_at),
+            "full_name": user.full_name, "rut": user.rut, "phone": user.phone, "company": user.company}
 
 
 def _mask(email: str) -> str:
@@ -155,6 +165,12 @@ def register(body: RegisterRequest, request: Request, db: Session = Depends(get_
     if not body.accept_privacy:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Debes aceptar la política de privacidad de la plataforma.")
     email = normalize_email(body.email)
+    profile = {
+        "full_name": normalize_full_name(body.full_name),
+        "rut": normalize_rut(body.rut),
+        "phone": normalize_cl_mobile(body.phone),
+        "company": normalize_company(body.company),
+    }
     validate_password_policy(body.password)
     # Límite por correo: evita usar el registro para enviar correos masivos a un tercero.
     rate_limiter.check(f"register-email:{email}", 5, 3600)
@@ -167,6 +183,8 @@ def register(body: RegisterRequest, request: Request, db: Session = Depends(get_
                                       expires_at=datetime.now(timezone.utc))
         db.add(pending)
     pending.password_hash = hash_password(body.password)
+    for field, value in profile.items():
+        setattr(pending, field, value)
     _issue_code(db, pending)
     logger.info("Registro pendiente de verificación para %s", _mask(email))
     return _pending_response(email)
@@ -197,7 +215,8 @@ def verify_email(body: VerifyRequest, request: Request, response: Response, db: 
         db.delete(pending)
         db.commit()
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fue posible crear la cuenta con esos datos.")
-    user = User(email=email, password_hash=pending.password_hash, role="user")
+    user = User(email=email, password_hash=pending.password_hash, role="user", full_name=pending.full_name,
+                rut=pending.rut, phone=pending.phone, company=pending.company)
     db.add(user)
     db.delete(pending)
     db.commit()

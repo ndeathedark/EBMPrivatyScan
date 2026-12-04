@@ -15,13 +15,16 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
-from ..models.audit import AuditRecord, Finding, User
+from ..models.audit import AuditRecord, ContactRequest, Finding, User
 from ..security import (
     can_access_audit,
     client_ip,
     get_optional_user,
     new_access_token,
+    normalize_cl_mobile,
+    normalize_company,
     normalize_email,
+    normalize_full_name,
     rate_limiter,
     require_user,
 )
@@ -57,10 +60,30 @@ class EmailRequest(BaseModel):
     email: str = Field(max_length=254)
 
 
+class ContactAnswer(BaseModel):
+    wants_contact: bool
+    consent: bool = False
+    full_name: str = Field(default="", max_length=120)
+    email: str = Field(default="", max_length=254)
+    phone: str = Field(default="", max_length=20)
+    company: str = Field(default="", max_length=120)
+
+
 def as_aware(value: datetime | None) -> datetime | None:
     if value is not None and value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value
+
+
+def security_score(risk_percentage: int | None) -> int:
+    """Nivel de seguridad mostrado al usuario: más alto = más seguro (100 - riesgo)."""
+    return 100 - max(0, min(int(risk_percentage or 0), 100))
+
+
+def findings_summary(audit: AuditRecord) -> dict:
+    statuses = [f.status for f in audit.findings]
+    return {"brechas": statuses.count("BRECHA"), "alertas": statuses.count("ALERTA"),
+            "cumple": statuses.count("CUMPLE"), "total": len(statuses)}
 
 
 def serialize_audit(audit: AuditRecord, full: bool = True) -> dict:
@@ -69,6 +92,7 @@ def serialize_audit(audit: AuditRecord, full: bool = True) -> dict:
         "url": audit.url,
         "final_url": audit.final_url,
         "risk_percentage": audit.risk_percentage,
+        "security_score": security_score(audit.risk_percentage),
         "status": audit.status,
         "created_at": as_aware(audit.created_at),
         "expires_at": as_aware(audit.expires_at),
@@ -105,6 +129,9 @@ def serialize_for(audit: AuditRecord, user: Optional[User]) -> dict:
         return data
     data = serialize_audit(audit, full=False)
     data["details_locked"] = True
+    # Solo cuántos puntos tienen problemas (sin el detalle), para que el invitado
+    # sepa qué gana al crear una cuenta.
+    data["summary"] = findings_summary(audit)
     return data
 
 
@@ -269,3 +296,44 @@ def history(limit: int = Query(default=20, ge=1, le=100), offset: int = Query(de
     total = query.count()
     items = query.order_by(AuditRecord.created_at.desc()).offset(offset).limit(limit).all()
     return {"total": total, "items": [serialize_audit(a, full=False) for a in items]}
+
+
+@router.post("/audit/{audit_id}/contact")
+def contact_answer(audit_id: int, body: ContactAnswer, request: Request,
+                   user: Optional[User] = Depends(get_optional_user), db: Session = Depends(get_db),
+                   x_audit_token: Optional[str] = Header(default=None, max_length=128)):
+    """Respuesta a «¿Quieres que nuestro equipo te contacte para mejorar tu sitio?».
+
+    «No» no guarda nada. «Sí» guarda una solicitud con los datos de la cuenta o, para un
+    invitado, con los datos que escribe y su consentimiento explícito.
+    """
+    audit = _get_accessible_audit(audit_id, db, user, x_audit_token)
+    if not body.wants_contact:
+        return {"ok": True, "saved": False, "message": "Entendido. No te contactaremos."}
+    if not body.consent:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "Para contactarte necesitamos que autorices el uso de tus datos con ese fin.")
+    rate_limiter.check(f"contact:{client_ip(request)}", 5, 3600)
+    if user is not None:
+        data = {"full_name": user.full_name or normalize_full_name(body.full_name),
+                "email": user.email,
+                "phone": user.phone or (normalize_cl_mobile(body.phone) if body.phone.strip() else None),
+                "company": user.company or normalize_company(body.company)}
+    else:
+        data = {"full_name": normalize_full_name(body.full_name),
+                "email": normalize_email(body.email),
+                "phone": normalize_cl_mobile(body.phone) if body.phone.strip() else None,
+                "company": normalize_company(body.company)}
+    existing = db.query(ContactRequest).filter(ContactRequest.audit_id == audit.id).first()
+    contact = existing or ContactRequest(audit_id=audit.id)
+    contact.user_id = user.id if user is not None else None
+    contact.site_url = audit.url
+    contact.security_score = security_score(audit.risk_percentage)
+    for field, value in data.items():
+        setattr(contact, field, value)
+    if existing is None:
+        db.add(contact)
+    db.commit()
+    logger.info("Solicitud de contacto registrada para la auditoría id=%s", audit.id)
+    return {"ok": True, "saved": True,
+            "message": "¡Listo! Nuestro equipo te contactará para ayudarte a mejorar tu sitio."}

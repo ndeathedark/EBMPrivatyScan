@@ -21,11 +21,18 @@ class User(Base):
     role = Column(String(20), nullable=False, default="user")  # "user" | "admin"
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    # Datos de contacto pedidos por la empresa. Son opcionales en la base porque las
+    # cuentas creadas antes de esta versión no los tienen (init_db agrega las columnas).
+    full_name = Column(String(120), nullable=True)
+    rut = Column(String(12), nullable=True)          # normalizado: 12345678-5
+    phone = Column(String(16), nullable=True)        # normalizado: +56912345678
+    company = Column(String(120), nullable=True)
 
     audits = relationship("AuditRecord", back_populates="owner", cascade="all, delete-orphan")
     # Tablas propias (no requieren migrar "users"); se borran junto con la cuenta.
     password_reset = relationship("PasswordReset", uselist=False, cascade="all, delete-orphan")
     security = relationship("UserSecurity", uselist=False, cascade="all, delete-orphan")
+    contact_requests = relationship("ContactRequest", cascade="all, delete-orphan")
 
 
 class PasswordReset(Base):
@@ -62,9 +69,31 @@ class PendingRegistration(Base):
     password_hash = Column(String(255), nullable=False)
     code_hash = Column(String(64), nullable=False)
     attempts = Column(Integer, nullable=False, default=0)
+    full_name = Column(String(120), nullable=True)
+    rut = Column(String(12), nullable=True)
+    phone = Column(String(16), nullable=True)
+    company = Column(String(120), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_sent_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class ContactRequest(Base):
+    """Respuesta «Sí» a la pregunta del final del análisis: la persona pide que el equipo
+    la contacte para mejorar su sitio. Solo se guarda con consentimiento explícito."""
+    __tablename__ = "contact_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    audit_id = Column(Integer, ForeignKey("audits.id", ondelete="SET NULL"), nullable=True, index=True)
+    site_url = Column(String(2048), nullable=False)
+    security_score = Column(Integer, nullable=True)
+    full_name = Column(String(120), nullable=False)
+    email = Column(String(254), nullable=False)
+    phone = Column(String(16), nullable=True)
+    company = Column(String(120), nullable=True)
+    status = Column(String(20), nullable=False, default="pendiente")   # pendiente | contactado
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
 
 class AuditRecord(Base):

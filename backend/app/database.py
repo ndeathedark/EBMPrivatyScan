@@ -30,6 +30,28 @@ if _is_sqlite:
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
+def _add_missing_columns() -> None:
+    """Agrega a tablas existentes las columnas nuevas y opcionales del modelo.
+
+    create_all() crea tablas nuevas, pero no modifica las existentes; sin esto, una base
+    creada con una versión anterior fallaría al leer las columnas agregadas después.
+    Solo agrega columnas que admiten NULL (nunca borra ni cambia datos).
+    """
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if table.name not in existing_tables:
+                continue
+            present = {col["name"] for col in inspector.get_columns(table.name)}
+            for column in table.columns:
+                if column.name in present or not column.nullable:
+                    continue
+                ddl_type = column.type.compile(dialect=engine.dialect)
+                conn.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" {ddl_type}')
+                logger.info("Base de datos actualizada: columna %s.%s agregada.", table.name, column.name)
+
+
 def init_db() -> None:
     """Crea las tablas y detecta bases antiguas del prototipo con otro esquema."""
     inspector = inspect(engine)
@@ -41,6 +63,7 @@ def init_db() -> None:
                 "usuarios ni hallazgos normalizados). Respalde y elimine sql_app.db, o use "
                 "otra DATABASE_URL, y vuelva a iniciar el servicio."
             )
+    _add_missing_columns()
     Base.metadata.create_all(bind=engine)
 
 

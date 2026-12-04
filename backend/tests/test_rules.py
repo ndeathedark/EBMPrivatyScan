@@ -1,6 +1,6 @@
 import copy
 
-from app.services.dom_inspector import analyse_policy_text
+from app.services.dom_inspector import analyse_policy_text, looks_like_privacy_policy
 from app.services.rules import build_findings
 
 from .conftest import FAKE_DOM, FAKE_TLS
@@ -57,3 +57,31 @@ def test_partial_load_is_reported_as_limitation():
     dom["partial_load"] = True
     findings, _ = build_findings(FAKE_TLS, dom)
     assert all("no terminó de cargar" in f["limitation"] for f in findings)
+
+
+def _policy_finding(policy):
+    dom = dict(FAKE_DOM, privacy_policy=policy)
+    findings, _ = build_findings(FAKE_TLS, dom)
+    return next(f for f in findings if f["category"] == "Política de privacidad")
+
+
+def test_policy_found_but_not_linked_is_alert_not_breach():
+    analysis = analyse_policy_text("Política de privacidad. Actualizada el 1 de marzo de 2026. Ley 21.719. "
+                                   "Derechos de acceso, rectificación, supresión. Contacto: datos@empresa.cl")
+    finding = _policy_finding({"url": "https://ejemplo.cl/politica-de-privacidad/", "linked": False,
+                               "fetched": True, "analysis": analysis})
+    assert finding["status"] == "ALERTA"
+    assert "no se encontró un enlace" in finding["explanation"]
+    linked = _policy_finding({"url": "https://ejemplo.cl/politica-de-privacidad/", "linked": True,
+                              "fetched": True, "analysis": analysis})
+    assert linked["status"] == "CUMPLE"
+
+
+def test_policy_absent_is_breach():
+    assert _policy_finding({"url": None, "fetched": False})["status"] == "BRECHA"
+
+
+def test_generic_legal_page_is_not_taken_as_privacy_policy():
+    assert not looks_like_privacy_policy("Aviso legal. Propiedad intelectual del sitio.")
+    assert looks_like_privacy_policy("Términos y condiciones. Privacidad: tratamos sus datos personales...")
+    assert looks_like_privacy_policy("PolÃ\xadtica de privacidad y datos personales")   # texto mal codificado

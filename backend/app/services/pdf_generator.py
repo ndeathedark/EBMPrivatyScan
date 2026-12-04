@@ -29,12 +29,20 @@ except Exception:  # noqa: BLE001 - sin base de zonas horarias en la imagen
     LOCAL_TZ = timezone.utc
 
 
-def _risk_color(risk: int) -> str:
-    if risk > 50:
+def _security_color(security: int) -> str:
+    if security < 50:
         return "#B3261E"
-    if risk > 20:
+    if security < 80:
         return "#A85F00"
     return "#0E7C66"
+
+
+def _security_label(security: int) -> str:
+    if security < 50:
+        return "nivel bajo: requiere atención prioritaria"
+    if security < 80:
+        return "nivel medio: hay puntos por mejorar"
+    return "nivel bueno"
 
 
 def _t(value, default: str = "") -> str:
@@ -73,8 +81,9 @@ def generate_audit_pdf(url: str, risk_percentage: int, findings: list, created_a
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
     date_str = created.astimezone(LOCAL_TZ).strftime("%d/%m/%Y %H:%M")
-    risk = max(0, min(int(risk_percentage or 0), 100))
-    risk_color = _risk_color(risk)
+    # Se informa el nivel de seguridad (más alto = más seguro), igual que en la interfaz.
+    security = 100 - max(0, min(int(risk_percentage or 0), 100))
+    security_color = _security_color(security)
 
     el = [
         Paragraph("EBMPrivatyScan", title),
@@ -85,8 +94,9 @@ def generate_audit_pdf(url: str, risk_percentage: int, findings: list, created_a
         [Paragraph("<b>Sitio analizado</b>", body), Paragraph(_t(url), body)],
         [Paragraph("<b>URL final cargada</b>", body), Paragraph(_t(final_url or url), body)],
         [Paragraph("<b>Fecha del análisis</b>", body), Paragraph(_t(date_str) + " (hora de Chile)", body)],
-        [Paragraph("<b>Indicador orientativo</b>", body),
-         Paragraph(f"<font color='{risk_color}'><b>{risk}%</b></font> de riesgo según las comprobaciones aplicables", body)],
+        [Paragraph("<b>Nivel de seguridad</b>", body),
+         Paragraph(f"<font color='{security_color}'><b>{security}%</b></font> ({_security_label(security)}). "
+                   "Indicador orientativo: más alto, más seguro.", body)],
     ]
     table = Table(summary, colWidths=[140, 392])
     table.setStyle(TableStyle([
@@ -127,8 +137,8 @@ def generate_audit_pdf(url: str, risk_percentage: int, findings: list, created_a
             "Este informe es un diagnóstico automatizado y preliminar de la evidencia visible desde un navegador en la "
             "fecha indicada. No constituye certificación de cumplimiento ni asesoría jurídica, y no reemplaza una revisión "
             "legal ni una auditoría técnica integral. Las comprobaciones automáticas pueden producir falsos positivos o "
-            "falsos negativos. El indicador de riesgo es orientativo: se calcula con pesos documentados sobre las "
-            "comprobaciones aplicables y no mide la probabilidad de una sanción.", body),
+            "falsos negativos. El nivel de seguridad es orientativo: se calcula con pesos documentados sobre las "
+            "comprobaciones aplicables (100 % = sin problemas observados) y no mide la probabilidad de una sanción.", body),
     ]
     doc.build(el)
     return buffer.getvalue()

@@ -85,6 +85,55 @@ def hash_verification_code(email: str, code: str, purpose: str = "register") -> 
     return hmac.new(settings.secret_key.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
+NAME_RE = re.compile(r"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ'’.\- ]{2,120}$")
+
+
+def normalize_rut(value: str) -> str:
+    """Valida un RUT chileno con su dígito verificador (módulo 11) y lo deja como 12345678-5."""
+    raw = re.sub(r"[.\s]", "", (value or "")).upper()
+    match = re.fullmatch(r"(\d{7,8})-?([\dK])", raw)
+    if not match:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El RUT no tiene un formato válido. Ejemplo: 12.345.678-5")
+    number, dv = match.groups()
+    total, factor = 0, 2
+    for digit in reversed(number):
+        total += int(digit) * factor
+        factor = 2 if factor == 7 else factor + 1
+    expected = 11 - total % 11
+    expected_dv = "0" if expected == 11 else "K" if expected == 10 else str(expected)
+    if dv != expected_dv:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El RUT no es válido: revisa el dígito verificador.")
+    return f"{int(number)}-{dv}"
+
+
+def normalize_cl_mobile(value: str) -> str:
+    """Celular chileno: 9 dígitos que empiezan con 9 (con o sin +56). Queda como +56912345678."""
+    digits = re.sub(r"[\s().\-]", "", value or "")
+    digits = digits.removeprefix("+")
+    if digits.startswith("56") and len(digits) == 11:
+        digits = digits[2:]
+    if not re.fullmatch(r"9\d{8}", digits):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "El celular debe ser chileno, de 9 dígitos y comenzar con 9. Ejemplo: +56 9 1234 5678")
+    return f"+56{digits}"
+
+
+def normalize_full_name(value: str) -> str:
+    name = re.sub(r"\s+", " ", (value or "")).strip()
+    if not NAME_RE.match(name) or len(name.split(" ")) < 2:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Escribe tu nombre y apellido (solo letras).")
+    return name
+
+
+def normalize_company(value: str | None) -> str | None:
+    company = re.sub(r"\s+", " ", (value or "")).strip()
+    if not company:
+        return None
+    if len(company) > 120 or re.search(r"[<>{}\\]", company):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El nombre de la empresa no es válido.")
+    return company
+
+
 def normalize_email(email: str) -> str:
     email = (email or "").strip().lower()
     if len(email) > 254 or not EMAIL_RE.match(email):
