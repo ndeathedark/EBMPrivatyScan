@@ -16,6 +16,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
+from .pdf_policy import looks_like_pdf_url, read_pdf_policy
 from .trackers import LIST_VERSION, match_tracker, match_tracking_cookie
 from .url_guard import UnsafeTargetError, registrable_domain, validate_public_url
 
@@ -40,35 +41,42 @@ class DomInspectionError(RuntimeError):
 # ---------------------------------------------------------------------------
 BANNER_JS = r"""
 () => {
+  // Recorre también los shadow roots abiertos (componentes web, consentmanager, Usercentrics...).
+  const roots = [document];
+  for (let i = 0; i < roots.length && roots.length < 500; i++) {
+    for (const el of roots[i].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+  }
+  const qsa = (sel) => roots.flatMap((r) => [...r.querySelectorAll(sel)]);
   const cmpSelectors = [
     '#onetrust-banner-sdk', '#CybotCookiebotDialog', '.cky-consent-container',
     '#cookie-law-info-bar', '.cc-window', '[id^="didomi"]', '#cmplz-cookiebanner-container',
     '.cmplz-cookiebanner', '#moove_gdpr_cookie_info_bar', '#iubenda-cs-banner',
-    '#cookie-notice', '#cookiescript_injected', '.termly-styles-root'
+    '#cookie-notice', '#cookiescript_injected', '.termly-styles-root', '.cookieadmin_law_container',
+    '#cmpbox', '#cmpwrapper', '#usercentrics-root', '#BorlabsCookieBox', '[id^="real-cookie-banner"]',
+    '.osano-cm-window', '#qc-cmp2-container'
   ];
   const generic = '[role="dialog"], [aria-modal="true"], [id*="cookie" i], [class*="cookie" i], ' +
                   '[id*="consent" i], [class*="consent" i], [id*="gdpr" i], [class*="gdpr" i]';
-  const visible = el => {
+  const visible = (el) => {
     const s = window.getComputedStyle(el);
     return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0 &&
            el.getClientRects().length > 0;
   };
-  const textOf = el => (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
-  const acceptRe = /^(aceptar|acepto|aceptar todo|aceptar todas|permitir todo|accept|accept all|allow all|ok|entendido|de acuerdo|estoy de acuerdo)/;
-  const rejectRe = /(rechazar|rechazo|denegar|no acepto|s[oó]lo (las )?(necesarias|esenciales)|reject|decline|deny|only necessary|necessary only)/;
-  const configRe = /(configurar|personalizar|preferencias|ajustes|gestionar|administrar|settings|preferences|customi[sz]e|manage)/;
-
-  const candidates = [...new Set([...document.querySelectorAll(cmpSelectors.join(',')), ...document.querySelectorAll(generic)])];
-  for (const el of candidates) {
-    if (!visible(el)) continue;
-    const text = textOf(el);
-    if (!/cookie|consentimiento|consent|rastreo/.test(text)) continue;
-    const buttons = [...el.querySelectorAll('button, [role="button"], a, input[type="button"]')]
-      .filter(b => visible(b) && !b.closest('form'));
-    if (!buttons.length) continue;
+  const textOf = (el) => (el.innerText || el.textContent || el.value || el.getAttribute?.('aria-label') || '')
+    .replace(/\s+/g, ' ').trim().toLowerCase();
+  const acceptRe = /^(aceptar|acepto|aceptar todo|aceptar todas|aceptar cookies|permitir todo|permitir todas|accept|accept all|allow all|ok|okay|entiendo|entendido|vale|de acuerdo|estoy de acuerdo|continuar|got it)/;
+  const rejectRe = /(rechazar|rechazo|denegar|no acepto|no permitir|s[oó]lo (las )?(cookies )?(necesarias|esenciales)|usar s[oó]lo|continuar sin aceptar|reject|decline|deny|only necessary|necessary only)/;
+  const configRe = /(configurar|configuraci[oó]n|personalizar|preferencias|ajustes|gestionar|administrar|settings|preferences|customi[sz]e|manage)/;
+  const cookieRe = /cookie|consentimiento|consent|rastreo/;
+  const buttonSel = 'button, [role="button"], a, input[type="button"], input[type="submit"], [onclick], [class*="btn" i], [class*="button" i]';
+  const evaluate = (container, text, how) => {
+    if (!cookieRe.test(text)) return null;
+    const buttons = [...container.querySelectorAll(buttonSel)].filter((b) => visible(b) && !b.closest('form'));
+    if (!buttons.length) return null;
     let hasAccept = false, hasReject = false, hasConfig = false, marked = false;
     for (const b of buttons) {
       const t = textOf(b);
+      if (!t || t.length > 60) continue;
       if (rejectRe.test(t)) {
         hasReject = true;
         // Marca solo la copia local del DOM para poder pulsarlo; no altera el sitio.
@@ -76,9 +84,35 @@ BANNER_JS = r"""
       } else if (acceptRe.test(t)) { hasAccept = true; }
       else if (configRe.test(t)) { hasConfig = true; }
     }
-    const cmp = cmpSelectors.find(sel => el.matches(sel)) || null;
+    if (!hasAccept && !hasReject && !hasConfig) return null;
+    const host = container.host || container;
+    const cmp = cmpSelectors.find((sel) => host.matches?.(sel) || container.matches?.(sel)) || null;
     return { found: true, has_accept: hasAccept, has_reject: hasReject, has_configure: hasConfig,
-             known_cmp: cmp, text_sample: text.slice(0, 220) };
+             known_cmp: cmp, detected_by: how, text_sample: text.slice(0, 220) };
+  };
+  // 1) Gestores conocidos y contenedores con nombre de cookies o consentimiento (también en shadow DOM).
+  for (const el of new Set([...qsa(cmpSelectors.join(',')), ...qsa(generic)])) {
+    if (!visible(el)) continue;
+    const r = evaluate(el, textOf(el), 'selector');
+    if (r) return r;
+  }
+  // 2) Banners dibujados dentro de un shadow DOM cuyo host no tiene un nombre conocido.
+  for (const root of roots.slice(1)) {
+    if (!visible(root.host)) continue;
+    const r = evaluate(root, textOf(root), 'shadow-dom');
+    if (r) return r;
+  }
+  // 3) Avisos propios fijos en pantalla que hablan de cookies (sin clases reconocibles).
+  let checked = 0;
+  for (const el of document.querySelectorAll('body *')) {
+    if (++checked > 6000) break;
+    const pos = window.getComputedStyle(el).position;
+    if (pos !== 'fixed' && pos !== 'sticky') continue;
+    if (!visible(el)) continue;
+    const text = textOf(el);
+    if (text.length > 1500) continue;
+    const r = evaluate(el, text, 'aviso-fijo');
+    if (r) return r;
   }
   return { found: false, has_accept: false, has_reject: false, has_configure: false, known_cmp: null, text_sample: '' };
 }
@@ -128,7 +162,13 @@ FORMS_JS = r"""
 
 WHATSAPP_JS = r"""
 () => {
-  const els = document.querySelectorAll('a[href*="whatsapp" i], a[href*="wa.me" i], [class*="whatsapp" i], [id*="whatsapp" i], img[alt*="whatsapp" i]');
+  // Recorre también los shadow roots abiertos (componentes web, consentmanager, Usercentrics...).
+  const roots = [document];
+  for (let i = 0; i < roots.length && roots.length < 500; i++) {
+    for (const el of roots[i].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+  }
+  const qsa = (sel) => roots.flatMap((r) => [...r.querySelectorAll(sel)]);
+  const els = qsa('a[href*="whatsapp" i], a[href*="wa.me" i], [class*="whatsapp" i], [id*="whatsapp" i], img[alt*="whatsapp" i]');
   const bodyText = (document.body?.innerText || '').toLowerCase();
   const noticeRe = /whatsapp[^.]{0,200}(privacidad|datos|tratamiento)|(privacidad|datos|tratamiento)[^.]{0,200}whatsapp/;
   return { count: els.length, has_visible_notice: noticeRe.test(bodyText) };
@@ -137,26 +177,51 @@ WHATSAPP_JS = r"""
 
 POLICY_LINKS_JS = r"""
 () => {
+  // Recorre también los shadow roots abiertos (componentes web, consentmanager, Usercentrics...).
+  const roots = [document];
+  for (let i = 0; i < roots.length && roots.length < 500; i++) {
+    for (const el of roots[i].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+  }
+  const qsa = (sel) => roots.flatMap((r) => [...r.querySelectorAll(sel)]);
   // Puntaje por enlace: rel="privacy-policy" (WordPress) > texto claro > dirección clara > enlaces legales genéricos.
-  const strong = /(pol[ií]tica[s]?\s+de\s+privacidad|aviso\s+de\s+privacidad|privacy\s+policy|protecci[oó]n\s+de\s+(los\s+)?datos|tratamiento\s+de\s+(los\s+|sus\s+|tus\s+)?datos|pol[ií]tica\s+de\s+datos|datos\s+personales|^privacidad$|^privacy$)/i;
-  const weak = /(aviso\s+legal|t[eé]rminos|condiciones|legal|pol[ií]ticas$|cookies)/i;
-  const hrefStrong = /(privacy|privacidad|proteccion-de-datos|datos-personales|tratamiento-de-datos|politica-de-datos)/i;
-  const hrefWeak = /(aviso-legal|terminos|condiciones|legal|politicas|cookies)/i;
+  const strong = /(pol[ií]tica[s]?\s+de\s+privacidad|aviso\s+de\s+privacidad|privacy\s+(policy|notice)|protecci[oó]n\s+de\s+(los\s+)?datos|tratamiento\s+de\s+(los\s+|sus\s+|tus\s+)?datos|pol[ií]tica\s+de\s+datos|datos\s+personales)/i;
+  const medium = /(privacidad|privacy|datenschutz)/i;
+  const weak = /(aviso\s+legal|t[eé]rminos|condiciones|legal|legales|pol[ií]ticas|normas|normativa|cookies)/i;
+  const hrefStrong = /(privacy|privacidad|proteccion-de-datos|datos-personales|tratamiento-de-datos|politica-de-datos|data-protection|dataprotection|datenschutz|privacidade)/i;
+  const hrefWeak = /(aviso-legal|terminos|condiciones|legal|politicas|normas|normativa|cookies)/i;
+  const here = location.href.split('#')[0];
   const seen = new Map();
-  for (const a of document.querySelectorAll('a[href]')) {
+  for (const a of qsa('a[href]')) {
+    // Enlaces que no navegan (#, javascript:) o que vuelven a la misma página no sirven.
+    const raw = (a.getAttribute('href') || '').trim();
+    if (/^(#|javascript:|mailto:|tel:)/i.test(raw)) continue;
     const href = a.href.split('#')[0];
-    if (!/^https?:/i.test(href)) continue;
+    if (!/^https?:/i.test(href) || href === here) continue;
     // textContent también lee enlaces ocultos (menús plegados, banners cerrados).
     const text = (a.innerText || a.textContent || a.getAttribute('aria-label') || a.title || '').replace(/\s+/g, ' ').trim();
     let score = 0;
     if ((a.getAttribute('rel') || '').toLowerCase().split(/\s+/).includes('privacy-policy')) score += 4;
-    if (strong.test(text)) score += 3; else if (weak.test(text)) score += 1;
+    if (strong.test(text)) score += 3; else if (medium.test(text)) score += 2.5; else if (weak.test(text)) score += 1;
     if (hrefStrong.test(href)) score += 2; else if (hrefWeak.test(href)) score += 0.5;
+    if (score > 0 && a.getClientRects().length > 0) score += 0.25;   // a igual puntaje, el enlace visible
     if (score > 0 && (!seen.has(href) || seen.get(href).score < score)) {
       seen.set(href, { text: text.slice(0, 120), href: href.slice(0, 2048), score });
     }
   }
   return [...seen.values()].sort((a, b) => b.score - a.score).slice(0, 8);
+}
+"""
+
+# Algunos sitios cargan el pie de página solo al bajar (carga diferida).
+SCROLL_JS = r"""
+async () => {
+  const steps = 4;
+  for (let i = 1; i <= steps; i++) {
+    window.scrollTo(0, (document.body?.scrollHeight || 0) * i / steps);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  window.scrollTo(0, 0);
+  return true;
 }
 """
 
@@ -196,6 +261,7 @@ async (paths) => {
   return null;
 }
 """
+UNREADABLE_POLICY = "No se pudo abrir la página de la política para leer su contenido."
 POLICY_PATHS = ["/politica-de-privacidad/", "/politicas-de-privacidad/", "/privacidad/", "/politica-privacidad/",
                 "/privacy-policy/", "/aviso-de-privacidad/", "/proteccion-de-datos/"]
 POLICY_WORDS_RE = re.compile(r"privacidad|datos personales|protecci.n de datos|privacy",
@@ -436,45 +502,97 @@ class _Inspection:
         self.phase = "post"
         return interaction, cookies_after
 
-    async def _read_text(self, context, url: str) -> str | None:
+    async def _read_page(self, context, url: str) -> tuple[str | None, list, str]:
+        """Texto de una página candidata a política, sus enlaces a políticas y su formato.
+
+        Si es un PDF (por la dirección o porque el navegador intenta descargarlo), se lee
+        con pypdf mediante una descarga validada contra SSRF.
+        """
+        if looks_like_pdf_url(url):
+            text = await asyncio.to_thread(read_pdf_policy, url)
+            return text, [], "pdf"
         page = await context.new_page()
         try:
             await page.goto(url, timeout=POLICY_TIMEOUT_MS, wait_until="domcontentloaded")
-            return await page.evaluate("() => (document.body ? document.body.innerText : '').slice(0, 200000)")
-        except PlaywrightError:
-            return None
+            text = await page.evaluate("() => (document.body ? document.body.innerText : '').slice(0, 200000)")
+            links = await _safe_eval(page, POLICY_LINKS_JS, [])
+            return text, links, "html"
+        except PlaywrightError as exc:
+            if "download" in str(exc).lower():
+                text = await asyncio.to_thread(read_pdf_policy, url)
+                return text, [], "pdf"
+            return None, [], "html"
         finally:
             await page.close()
 
-    async def read_policy(self, context, policy_links: list) -> dict:
-        """Busca la política (enlace en la página o, si no hay, rutas habituales del sitio)
-        y extrae solo datos explícitos de su contenido (RF07)."""
-        policy = {"url": None, "link_text": None, "linked": False, "fetched": False, "error": None, "analysis": None}
-        self.phase = "policy"
-        unreadable = None
-        # Se prueban hasta 3 enlaces: el primero cuyo contenido trate de privacidad.
-        for link in policy_links[:3]:
-            text = await self._read_text(context, link["href"])
+    @staticmethod
+    def _is_policy(link: dict, text: str | None, fmt: str) -> bool:
+        if not text:
+            return False
+        return looks_like_privacy_policy(text) or (link["score"] >= 3 and fmt == "pdf" and bool(text.strip()))
+
+    async def _try_links(self, context, links: list, visited: set) -> tuple:
+        """Prueba enlaces candidatos. Devuelve (encontrada, páginas centrales, enlace ilegible)."""
+        hubs, unreadable = [], None
+        for link in links:
+            visited.add(link["href"])
+            text, sublinks, fmt = await self._read_page(context, link["href"])
+            if self._is_policy(link, text, fmt):
+                return (link, text, fmt), hubs, unreadable
             if text is None:
-                unreadable = unreadable or link
-                continue
-            if link["score"] >= 3 or looks_like_privacy_policy(text):
-                policy.update(url=link["href"], link_text=link["text"], linked=True, fetched=True,
-                              analysis=analyse_policy_text(text))
-                return policy
+                unreadable = unreadable or dict(link, format=fmt)
+            else:
+                hubs.append((link, sublinks))
+        return None, hubs, unreadable
+
+    async def _try_hubs(self, context, hubs: list, visited: set) -> tuple:
+        """Un nivel más: páginas «centrales» de documentos legales que enlazan a la política."""
+        unreadable = None
+        for hub, sublinks in hubs:
+            candidates = [sub for sub in sublinks if sub["score"] >= 3 and sub["href"] not in visited][:2]
+            found, _, sub_unreadable = await self._try_links(context, candidates, visited)
+            if found:
+                return found + (hub["href"],), unreadable
+            unreadable = unreadable or sub_unreadable
+        return None, unreadable
+
+    async def _probe_unlinked(self, context, policy: dict) -> dict:
+        """Sin enlace útil: ¿existe la política aunque la página no la enlace?"""
+        found = await _safe_eval_args(self.page, POLICY_PROBE_JS, POLICY_PATHS, None)
+        if not found:
+            return policy
+        text, _, fmt = await self._read_page(context, found)
+        policy.update(url=found[:2048], linked=False, fetched=text is not None, format=fmt,
+                      analysis=analyse_policy_text(text) if text else None)
+        if text is None:
+            policy["error"] = UNREADABLE_POLICY
+        return policy
+
+    async def read_policy(self, context, policy_links: list) -> dict:
+        """Busca la política (enlace en la página, una página «central» de políticas o,
+        si no hay enlaces, rutas habituales del sitio) y extrae solo datos explícitos (RF07)."""
+        policy = {"url": None, "link_text": None, "linked": False, "fetched": False, "error": None,
+                  "analysis": None, "format": None, "via": None}
+        self.phase = "policy"
+        visited: set = set()
+        # Se prueban hasta 3 enlaces: el primero cuyo contenido trate de privacidad.
+        found, hubs, unreadable = await self._try_links(context, policy_links[:3], visited)
+        via = None
+        if not found:
+            found, hub_unreadable = await self._try_hubs(context, hubs, visited)
+            unreadable = unreadable or hub_unreadable
+            if found:
+                *found, via = found
+        if found:
+            link, text, fmt = found
+            policy.update(url=link["href"], link_text=link["text"], linked=True, fetched=True,
+                          analysis=analyse_policy_text(text), format=fmt, via=via)
+            return policy
         if unreadable is not None and unreadable["score"] >= 2:
             policy.update(url=unreadable["href"], link_text=unreadable["text"], linked=True,
-                          error="No se pudo abrir la página de la política para leer su contenido.")
+                          format=unreadable.get("format"), error=UNREADABLE_POLICY)
             return policy
-        # Sin enlace útil: ¿existe la política aunque la página no la enlace?
-        found = await _safe_eval_args(self.page, POLICY_PROBE_JS, POLICY_PATHS, None)
-        if found:
-            text = await self._read_text(context, found)
-            policy.update(url=found[:2048], linked=False, fetched=text is not None,
-                          analysis=analyse_policy_text(text) if text else None)
-            if text is None:
-                policy["error"] = "No se pudo abrir la página de la política para leer su contenido."
-        return policy
+        return await self._probe_unlinked(context, policy)
 
     # ---- Resumen ------------------------------------------------------------
     def cookie_summary(self, cookies: list | None) -> dict | None:
@@ -524,7 +642,9 @@ class _Inspection:
         cookies_before = await context.cookies()
         banner = await _safe_eval(self.page, BANNER_JS, dict(EMPTY_BANNER))
         # Se lee el contenido ANTES de pulsar "Rechazar": algunos banners (p. ej., CookieAdmin)
-        # recargan la página al rechazar y la lectura posterior quedaría vacía.
+        # recargan la página al rechazar y la lectura posterior quedaría vacía. Antes se baja
+        # por la página porque algunos sitios cargan el pie de página solo al hacer scroll.
+        await _safe_eval(self.page, SCROLL_JS, False)
         forms = await _safe_eval(self.page, FORMS_JS, [])
         whatsapp = await _safe_eval(self.page, WHATSAPP_JS, {"count": 0, "has_visible_notice": False})
         policy_links = await _safe_eval(self.page, POLICY_LINKS_JS, [])

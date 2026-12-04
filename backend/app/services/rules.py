@@ -212,15 +212,18 @@ def _whatsapp(dom: dict) -> dict:
                     "Conviene informarlo, por ejemplo en la política de privacidad.", evidence, limitation)
 
 
-def _policy(dom: dict) -> dict:
-    cat = "Política de privacidad"
-    policy = dom.get("privacy_policy") or {}
-    analysis = policy.get("analysis") or {}
-    evidence = {
+POLICY_LIMITATION = ("Se extraen solo datos escritos de forma explícita. No se evalúa si el contenido es suficiente "
+                     "o correcto desde el punto de vista jurídico.")
+
+
+def _policy_evidence(policy: dict, analysis: dict) -> dict:
+    return {
         "enlace": policy.get("url"),
         "texto_enlace": policy.get("link_text"),
         "contenido_leido": policy.get("fetched"),
         "enlazada_desde_la_pagina": policy.get("linked", bool(policy.get("url"))),
+        "formato": "PDF" if policy.get("format") == "pdf" else None,
+        "encontrada_a_traves_de": policy.get("via"),
         "fecha_actualizacion": analysis.get("update_date_text"),
         "organizacion_identificada": analysis.get("organization"),
         "menciona_ley_21719": analysis.get("mentions_law_21719"),
@@ -228,44 +231,56 @@ def _policy(dom: dict) -> dict:
         "derechos_mencionados": analysis.get("rights_mentioned"),
         "correo_de_contacto": analysis.get("has_contact_email"),
     }
-    limitation = ("Se extraen solo datos escritos de forma explícita. No se evalúa si el contenido es suficiente o "
-                  "correcto desde el punto de vista jurídico.")
+
+
+def _policy_missing(dom: dict, evidence: dict) -> dict:
+    explanation = ("No se encontró una política de privacidad: ni un enlace en la página ni en las direcciones "
+                   "habituales del sitio. Las personas deben poder conocer quién trata sus datos, para qué y "
+                   "cómo ejercer sus derechos.")
+    if (dom.get("cookie_banner") or {}).get("found"):
+        # Caso frecuente: el banner dice «Respetamos su privacidad» y se confunde con la política.
+        evidence["aviso_de_cookies_encontrado"] = True
+        explanation += (" El sitio sí muestra un aviso de cookies, pero ese aviso no reemplaza a la política de "
+                        "privacidad: solo permite aceptar o rechazar cookies y no explica qué datos se recogen "
+                        "en los formularios, con qué fin ni cómo ejercer los derechos.")
+    return _finding("Política de privacidad", BRECHA, "alta", explanation, evidence,
+                    POLICY_LIMITATION + " Si la política existe en otra dirección, verifica que esté enlazada en el "
+                    "pie de página de todas las páginas.")
+
+
+def _policy_gaps(policy: dict, analysis: dict, evidence: dict) -> list[str]:
+    """Lo que falta en una política que sí se pudo leer."""
+    checks = [
+        (not policy.get("linked", True), "no se encontró un enlace a ella desde la página analizada (debe ser fácil "
+                                         "de encontrar, por ejemplo, en el pie de página)"),
+        (not analysis.get("update_date_text"), "no indica una fecha de actualización"),
+        (evidence["menciona_solo_ley_19628"], "menciona la Ley 19.628 pero no la Ley 21.719, por lo que podría estar "
+                                              "desactualizada"),
+        (len(analysis.get("rights_mentioned") or []) < 3, "menciona pocos derechos de las personas (acceso, "
+                                                          "rectificación, supresión, oposición, portabilidad)"),
+        (not analysis.get("has_contact_email"), "no muestra un correo de contacto para consultas sobre datos"),
+    ]
+    return [text for failed, text in checks if failed]
+
+
+def _policy(dom: dict) -> dict:
+    cat = "Política de privacidad"
+    policy = dom.get("privacy_policy") or {}
+    analysis = policy.get("analysis") or {}
+    evidence = _policy_evidence(policy, analysis)
     if not policy.get("url"):
-        explanation = ("No se encontró una política de privacidad: ni un enlace en la página ni en las direcciones "
-                       "habituales del sitio. Las personas deben poder conocer quién trata sus datos, para qué y "
-                       "cómo ejercer sus derechos.")
-        if (dom.get("cookie_banner") or {}).get("found"):
-            # Caso frecuente: el banner dice «Respetamos su privacidad» y se confunde con la política.
-            evidence["aviso_de_cookies_encontrado"] = True
-            explanation += (" El sitio sí muestra un aviso de cookies, pero ese aviso no reemplaza a la política de "
-                            "privacidad: solo permite aceptar o rechazar cookies y no explica qué datos se recogen "
-                            "en los formularios, con qué fin ni cómo ejercer los derechos.")
-        return _finding(cat, BRECHA, "alta", explanation, evidence,
-                        limitation + " Si la política existe en otra dirección, verifica que esté enlazada en el pie "
-                        "de página de todas las páginas.")
-    not_linked = not policy.get("linked", True)
+        return _policy_missing(dom, evidence)
     if not policy.get("fetched"):
         return _finding(cat, NO_CONCLUYENTE, "media",
                         "Se encontró un enlace a la política, pero no se pudo leer su contenido para revisarlo.",
-                        evidence, limitation)
-    gaps = []
-    if not analysis.get("update_date_text"):
-        gaps.append("no indica una fecha de actualización")
-    if evidence["menciona_solo_ley_19628"]:
-        gaps.append("menciona la Ley 19.628 pero no la Ley 21.719, por lo que podría estar desactualizada")
-    if len(analysis.get("rights_mentioned") or []) < 3:
-        gaps.append("menciona pocos derechos de las personas (acceso, rectificación, supresión, oposición, portabilidad)")
-    if not analysis.get("has_contact_email"):
-        gaps.append("no muestra un correo de contacto para consultas sobre datos")
-    if not_linked:
-        gaps.insert(0, "no se encontró un enlace a ella desde la página analizada (debe ser fácil de encontrar, "
-                       "por ejemplo, en el pie de página)")
+                        evidence, POLICY_LIMITATION)
+    gaps = _policy_gaps(policy, analysis, evidence)
     if gaps:
         return _finding(cat, ALERTA, "media",
-                        "La política existe y se pudo leer, pero " + "; ".join(gaps) + ".", evidence, limitation)
+                        "La política existe y se pudo leer, pero " + "; ".join(gaps) + ".", evidence, POLICY_LIMITATION)
     return _finding(cat, CUMPLE, "info",
                     "La política de privacidad es accesible e incluye fecha, derechos de las personas y un medio de contacto.",
-                    evidence, limitation)
+                    evidence, POLICY_LIMITATION)
 
 
 def _third_parties(dom: dict) -> dict:
