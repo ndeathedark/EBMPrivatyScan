@@ -100,7 +100,8 @@ def normalize_rut(value: str) -> str:
         total += int(digit) * factor
         factor = 2 if factor == 7 else factor + 1
     expected = 11 - total % 11
-    expected_dv = "0" if expected == 11 else "K" if expected == 10 else str(expected)
+    special_dv = {11: "0", 10: "K"}
+    expected_dv = special_dv.get(expected, str(expected))
     if dv != expected_dv:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "El RUT no es válido: revisa el dígito verificador.")
     return f"{int(number)}-{dv}"

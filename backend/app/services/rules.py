@@ -16,9 +16,11 @@ CUMPLE, BRECHA, ALERTA, NO_CONCLUYENTE, NO_APLICA, INFORMATIVO = (
 )
 STATUS_FACTOR = {BRECHA: 1.0, ALERTA: 0.5, NO_CONCLUYENTE: 0.25, CUMPLE: 0.0}
 
+
+CAT_POLICY = "Política de privacidad"
 WEIGHTS = {
     "Conexión segura (HTTPS)": 25,
-    "Política de privacidad": 25,
+    CAT_POLICY: 25,
     "Rastreadores antes del consentimiento": 20,
     "Banner de consentimiento de cookies": 15,
     "Formularios y consentimiento": 15,
@@ -243,7 +245,7 @@ def _policy_missing(dom: dict, evidence: dict) -> dict:
         explanation += (" El sitio sí muestra un aviso de cookies, pero ese aviso no reemplaza a la política de "
                         "privacidad: solo permite aceptar o rechazar cookies y no explica qué datos se recogen "
                         "en los formularios, con qué fin ni cómo ejercer los derechos.")
-    return _finding("Política de privacidad", BRECHA, "alta", explanation, evidence,
+    return _finding(CAT_POLICY, BRECHA, "alta", explanation, evidence,
                     POLICY_LIMITATION + " Si la política existe en otra dirección, verifica que esté enlazada en el "
                     "pie de página de todas las páginas.")
 
@@ -264,7 +266,7 @@ def _policy_gaps(policy: dict, analysis: dict, evidence: dict) -> list[str]:
 
 
 def _policy(dom: dict) -> dict:
-    cat = "Política de privacidad"
+    cat = CAT_POLICY
     policy = dom.get("privacy_policy") or {}
     analysis = policy.get("analysis") or {}
     evidence = _policy_evidence(policy, analysis)

@@ -12,6 +12,11 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Referencias repetidas en varios modelos (claves foráneas y borrado en cascada).
+USERS_ID = "users.id"
+AUDITS_ID = "audits.id"
+CASCADE_ALL = "all, delete-orphan"
+
 class User(Base):
     __tablename__ = "users"
 
@@ -28,18 +33,18 @@ class User(Base):
     phone = Column(String(16), nullable=True)        # normalizado: +56912345678
     company = Column(String(120), nullable=True)
 
-    audits = relationship("AuditRecord", back_populates="owner", cascade="all, delete-orphan")
+    audits = relationship("AuditRecord", back_populates="owner", cascade=CASCADE_ALL)
     # Tablas propias (no requieren migrar "users"); se borran junto con la cuenta.
-    password_reset = relationship("PasswordReset", uselist=False, cascade="all, delete-orphan")
-    security = relationship("UserSecurity", uselist=False, cascade="all, delete-orphan")
-    contact_requests = relationship("ContactRequest", cascade="all, delete-orphan")
+    password_reset = relationship("PasswordReset", uselist=False, cascade=CASCADE_ALL)
+    security = relationship("UserSecurity", uselist=False, cascade=CASCADE_ALL)
+    contact_requests = relationship("ContactRequest", cascade=CASCADE_ALL)
 
 
 class PasswordReset(Base):
     """Solicitud de recuperación de contraseña con un código de 6 dígitos (solo su hash)."""
     __tablename__ = "password_resets"
 
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(Integer, ForeignKey(USERS_ID, ondelete="CASCADE"), primary_key=True)
     code_hash = Column(String(64), nullable=False)
     attempts = Column(Integer, nullable=False, default=0)
     last_sent_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -51,7 +56,7 @@ class UserSecurity(Base):
     sesión emitida con la versión anterior deja de valer en cualquier dispositivo."""
     __tablename__ = "user_security"
 
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(Integer, ForeignKey(USERS_ID, ondelete="CASCADE"), primary_key=True)
     session_version = Column(Integer, nullable=False, default=0)
 
 
@@ -84,8 +89,8 @@ class ContactRequest(Base):
     __tablename__ = "contact_requests"
 
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
-    audit_id = Column(Integer, ForeignKey("audits.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey(USERS_ID, ondelete="CASCADE"), nullable=True, index=True)
+    audit_id = Column(Integer, ForeignKey(AUDITS_ID, ondelete="SET NULL"), nullable=True, index=True)
     site_url = Column(String(2048), nullable=False)
     security_score = Column(Integer, nullable=True)
     full_name = Column(String(120), nullable=False)
@@ -102,7 +107,7 @@ class WhatsAppClick(Base):
     __tablename__ = "whatsapp_clicks"
 
     id = Column(Integer, primary_key=True, index=True)
-    audit_id = Column(Integer, ForeignKey("audits.id", ondelete="SET NULL"), nullable=True, index=True)
+    audit_id = Column(Integer, ForeignKey(AUDITS_ID, ondelete="SET NULL"), nullable=True, index=True)
     site_url = Column(String(2048), nullable=False)
     security_score = Column(Integer, nullable=True)
     has_account = Column(Boolean, nullable=False, default=False)
@@ -114,7 +119,7 @@ class AuditRecord(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     # Opcional: las auditorías de invitado no tienen dueño (FK nula).
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey(USERS_ID, ondelete="CASCADE"), nullable=True, index=True)
     url = Column(String(2048), nullable=False)
     final_url = Column(String(2048), nullable=True)
     risk_percentage = Column(Integer, nullable=False)
@@ -130,7 +135,7 @@ class AuditRecord(Base):
     findings = relationship(
         "Finding",
         back_populates="audit",
-        cascade="all, delete-orphan",
+        cascade=CASCADE_ALL,
         order_by="Finding.position",
     )
 
@@ -139,7 +144,7 @@ class Finding(Base):
     __tablename__ = "findings"
 
     id = Column(Integer, primary_key=True, index=True)
-    audit_id = Column(Integer, ForeignKey("audits.id", ondelete="CASCADE"), nullable=False, index=True)
+    audit_id = Column(Integer, ForeignKey(AUDITS_ID, ondelete="CASCADE"), nullable=False, index=True)
     position = Column(Integer, nullable=False, default=0)
     category = Column(String(80), nullable=False)
     status = Column(String(20), nullable=False)      # CUMPLE | BRECHA | ALERTA | NO_CONCLUYENTE | NO_APLICA

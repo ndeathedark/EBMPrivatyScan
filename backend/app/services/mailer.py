@@ -6,6 +6,8 @@ from email.message import EmailMessage
 from ..config import settings
 
 
+MAIL_NOT_CONFIGURED = "El envío por correo no está configurado en este servidor."
+
 class MailNotConfiguredError(RuntimeError):
     pass
 
@@ -33,7 +35,7 @@ def _deliver(msg: EmailMessage) -> None:
 
 def send_verification_email(to_address: str, code: str, minutes: int) -> None:
     if not settings.smtp_enabled:
-        raise MailNotConfiguredError("El envío por correo no está configurado en este servidor.")
+        raise MailNotConfiguredError(MAIL_NOT_CONFIGURED)
     msg = EmailMessage()
     msg["Subject"] = f"{code} es tu código de verificación de EBMPrivatyScan"
     msg["From"] = settings.smtp_from
@@ -51,7 +53,7 @@ def send_verification_email(to_address: str, code: str, minutes: int) -> None:
 
 def send_password_reset_email(to_address: str, code: str, minutes: int) -> None:
     if not settings.smtp_enabled:
-        raise MailNotConfiguredError("El envío por correo no está configurado en este servidor.")
+        raise MailNotConfiguredError(MAIL_NOT_CONFIGURED)
     msg = EmailMessage()
     msg["Subject"] = f"{code} es tu código para recuperar la contraseña de EBMPrivatyScan"
     msg["From"] = settings.smtp_from
@@ -70,7 +72,7 @@ def send_password_reset_email(to_address: str, code: str, minutes: int) -> None:
 
 def send_password_changed_email(to_address: str) -> None:
     if not settings.smtp_enabled:
-        raise MailNotConfiguredError("El envío por correo no está configurado en este servidor.")
+        raise MailNotConfiguredError(MAIL_NOT_CONFIGURED)
     msg = EmailMessage()
     msg["Subject"] = "Tu contraseña de EBMPrivatyScan fue cambiada"
     msg["From"] = settings.smtp_from
@@ -86,7 +88,7 @@ def send_password_changed_email(to_address: str) -> None:
 
 def send_report_email(to_address: str, audited_url: str, pdf_bytes: bytes, filename: str) -> None:
     if not settings.smtp_enabled:
-        raise MailNotConfiguredError("El envío por correo no está configurado en este servidor.")
+        raise MailNotConfiguredError(MAIL_NOT_CONFIGURED)
 
     msg = EmailMessage()
     msg["Subject"] = "Informe preliminar de privacidad web (Ley N° 21.719)"
