@@ -221,6 +221,8 @@ def _policy(dom: dict) -> dict:
         "texto_enlace": policy.get("link_text"),
         "contenido_leido": policy.get("fetched"),
         "enlazada_desde_la_pagina": policy.get("linked", bool(policy.get("url"))),
+        "formato": "PDF" if policy.get("format") == "pdf" else None,
+        "encontrada_a_traves_de": policy.get("via"),
         "fecha_actualizacion": analysis.get("update_date_text"),
         "organizacion_identificada": analysis.get("organization"),
         "menciona_ley_21719": analysis.get("mentions_law_21719"),

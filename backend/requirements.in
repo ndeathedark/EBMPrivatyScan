@@ -8,3 +8,4 @@ SQLAlchemy==2.0.44
 playwright==1.55.0
 reportlab==4.4.4
 PyJWT>=2.15.0
+pypdf==7.2.0             # lectura de políticas de privacidad publicadas en PDF
