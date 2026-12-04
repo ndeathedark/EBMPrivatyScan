@@ -526,3 +526,34 @@ def test_contact_yes_is_saved_and_admin_can_manage_it(client):
     r = client.patch(f"/api/v1/admin/contacts/{guest['id']}", json={"status": "contactado"}, headers=CSRF)
     assert r.status_code == 200 and r.json()["status"] == "contactado"
     assert client.delete(f"/api/v1/admin/contacts/{guest['id']}", headers=CSRF).status_code == 200
+
+
+# ------------------------------------------------------- WhatsApp: botón y conversión
+def test_whatsapp_number_is_hidden_until_configured(client, monkeypatch):
+    import dataclasses
+    from app import main
+    from app.config import settings
+    assert client.get("/api/v1/config").json() == {"whatsapp_number": None}
+    configured = dataclasses.replace(settings, whatsapp_number="+56 9 1234 5678")
+    assert configured.whatsapp_link_number == "56912345678"
+    assert dataclasses.replace(settings, whatsapp_number="123").whatsapp_link_number is None
+    monkeypatch.setattr(main, "settings", configured)
+    assert client.get("/api/v1/config").json() == {"whatsapp_number": "56912345678"}
+
+
+def test_whatsapp_click_is_counted_without_personal_data(client):
+    from app.models.audit import WhatsAppClick
+    data = guest_audit(client)
+    url = f"/api/v1/audit/{data['id']}/whatsapp-click"
+    assert client.post(url, headers=CSRF).status_code == 404                       # sin token: no
+    assert client.post(url, headers=dict(CSRF, **{"X-Audit-Token": data["access_token"]})).status_code == 200
+    with SessionLocal() as db:
+        click = db.query(WhatsAppClick).filter_by(audit_id=data["id"]).one()
+        assert click.security_score == data["security_score"] and click.has_account is False
+    with SessionLocal() as db:
+        db.add(User(email="admin5@admi.cl", password_hash=hash_password(STRONG), role="admin"))
+        db.commit()
+    login(client, "admin5@admi.cl", STRONG)
+    assert client.get("/api/v1/admin/stats").json()["whatsapp_clicks"] >= 1
+    report = client.get("/api/v1/admin/whatsapp").json()
+    assert report["clicks"] >= 1 and report["items"][0]["site"] == "ejemplo.cl"

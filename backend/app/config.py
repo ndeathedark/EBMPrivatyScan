@@ -60,6 +60,9 @@ class Settings:
     smtp_from: str = field(default_factory=lambda: os.getenv("SMTP_FROM", ""))
     smtp_starttls: bool = field(default_factory=lambda: _env_bool("SMTP_STARTTLS", True))
 
+    # WhatsApp de la empresa para que el cliente pida ayuda (solo dígitos, p. ej. 56912345678).
+    whatsapp_number: str = field(default_factory=lambda: os.getenv("WHATSAPP_NUMBER", "").strip())
+
     # Verificación del correo al crear una cuenta (código de 6 dígitos)
     verification_code_minutes: int = field(default_factory=lambda: _env_int("VERIFICATION_CODE_MINUTES", 15, 5))
     verification_max_attempts: int = field(default_factory=lambda: _env_int("VERIFICATION_MAX_ATTEMPTS", 5, 3))
@@ -71,6 +74,12 @@ class Settings:
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"
+
+    @property
+    def whatsapp_link_number(self) -> str | None:
+        """Número válido para wa.me (código de país + número, 8 a 15 dígitos) o None."""
+        digits = "".join(ch for ch in self.whatsapp_number if ch.isdigit())
+        return digits if 8 <= len(digits) <= 15 else None
 
     @property
     def smtp_enabled(self) -> bool:

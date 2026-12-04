@@ -308,3 +308,15 @@ body:has(#viewAdmin:not([hidden])) .wrap { max-width: 1140px; }
   .gauge[data-level] .gauge-value, .findings .finding, .contact-ask { animation: none !important; }
   .progress span, .step { transition: none; }
 }
+
+/* ---------- WhatsApp de la empresa ---------- */
+.wa-help { display: flex; gap: 18px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  margin: 16px 0 0; padding: 16px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+  animation: rise .5s ease-out .2s both; }
+.wa-help h3 { margin: 0 0 4px; font-size: 1.05rem; }
+.wa-help p { margin: 2px 0 0; max-width: 52ch; }
+.wa-note { font-size: .8rem; }
+.btn-whatsapp { display: inline-flex; align-items: center; gap: 8px; background: #25D366; border-color: #1EBE5A;
+  color: #08331B; font-weight: 700; text-decoration: none; }
+.btn-whatsapp:hover { filter: brightness(1.05); border-color: #1EBE5A; }
+@media (prefers-reduced-motion: reduce) { .wa-help { animation: none !important; } }

@@ -96,6 +96,19 @@ class ContactRequest(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
 
+class WhatsAppClick(Base):
+    """Clic en «Escríbenos por WhatsApp» (conversión). No guarda datos de la persona:
+    solo el sitio analizado, su nivel de seguridad y la fecha."""
+    __tablename__ = "whatsapp_clicks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    audit_id = Column(Integer, ForeignKey("audits.id", ondelete="SET NULL"), nullable=True, index=True)
+    site_url = Column(String(2048), nullable=False)
+    security_score = Column(Integer, nullable=True)
+    has_account = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
 class AuditRecord(Base):
     __tablename__ = "audits"
 

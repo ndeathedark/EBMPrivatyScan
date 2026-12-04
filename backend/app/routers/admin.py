@@ -10,11 +10,11 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
-from sqlalchemy import func, or_
+from sqlalchemy import Integer, func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from ..database import get_db
-from ..models.audit import AuditRecord, ContactRequest, User
+from ..models.audit import AuditRecord, ContactRequest, User, WhatsAppClick
 from ..security import require_admin
 from .audits import as_aware, security_score, serialize_audit
 
@@ -82,6 +82,7 @@ def stats(db: Session = Depends(get_db)):
         "users": db.query(func.count(User.id)).scalar(),
         "pending_contacts": db.query(func.count(ContactRequest.id))
                               .filter(ContactRequest.status == "pendiente").scalar(),
+        "whatsapp_clicks": db.query(func.count(WhatsAppClick.id)).scalar(),
     }
 
 
@@ -203,3 +204,15 @@ def delete_contact(contact_id: int, admin: User = Depends(require_admin), db: Se
     db.commit()
     logger.info("Administrador id=%s eliminó la solicitud de contacto id=%s", admin.id, contact_id)
     return {"ok": True}
+
+
+@router.get("/whatsapp")
+def whatsapp_clicks(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Clics en «Escríbenos por WhatsApp» agrupados por sitio (conversión del canal)."""
+    rows = (db.query(WhatsAppClick.site_url, func.count(WhatsAppClick.id), func.max(WhatsAppClick.created_at),
+                     func.min(WhatsAppClick.security_score), func.max(WhatsAppClick.has_account.cast(Integer)))
+            .group_by(WhatsAppClick.site_url).order_by(func.max(WhatsAppClick.created_at).desc()).all())
+    logger.info("Administrador id=%s consultó los clics de WhatsApp", admin.id)
+    items = [{"site": site_of(url), "site_url": url, "clicks": clicks, "last_click": as_aware(last),
+              "security_score": score, "has_account": bool(account)} for url, clicks, last, score, account in rows]
+    return {"total": len(items), "clicks": sum(i["clicks"] for i in items), "items": items}
