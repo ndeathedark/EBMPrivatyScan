@@ -9,7 +9,7 @@ from .conftest import CHANGED_NOTICES, CSRF, RESET_CODES, SENT_CODES
 
 AUDIT = {"url": "https://ejemplo.cl", "authorized": True}
 STRONG = "ClaveSegura2026"
-PROFILE = {"full_name": "Ana Pérez Soto", "rut": "12.345.678-5", "phone": "+56 9 8765 4321", "company": "Clima Sur SpA"}
+PROFILE = {"first_names": "Ana María", "last_names": "Pérez Soto", "rut": "12.345.678-5", "phone": "+56 9 8765 4321", "company": "Clima Sur SpA"}
 
 
 def guest_audit(client):
@@ -362,9 +362,19 @@ def forgot(client, email):
     return client.post("/api/v1/auth/password/forgot", json={"email": email}, headers=CSRF)
 
 
-def reset(client, email, code, new_password=NEW_PASSWORD):
+def verify_code(client, email, code):
+    return client.post("/api/v1/auth/password/verify-code", json={"email": email, "code": code}, headers=CSRF)
+
+
+def reset(client, email, token, new_password=NEW_PASSWORD):
     return client.post("/api/v1/auth/password/reset",
-                       json={"email": email, "code": code, "new_password": new_password}, headers=CSRF)
+                       json={"email": email, "reset_token": token, "new_password": new_password}, headers=CSRF)
+
+
+def token_for(client, email, code):
+    r = verify_code(client, email, code)
+    assert r.status_code == 200, r.text
+    return r.json()["reset_token"]
 
 
 def login(client, email, password):
@@ -392,7 +402,13 @@ def test_reset_password_with_code_changes_password_and_closes_other_sessions(cli
         code = RESET_CODES["ursula@empresa.cl"][-1]
         with SessionLocal() as db:
             assert code not in reset_row(db, "ursula@empresa.cl").code_hash
-        r = reset(other, "ursula@empresa.cl", code)
+        token = token_for(other, "ursula@empresa.cl", code)
+        with SessionLocal() as db:
+            row = reset_row(db, "ursula@empresa.cl")
+            assert token not in (row.token_hash or "")      # solo se guarda el hash del permiso
+            assert row.verified_at is not None
+        assert verify_code(other, "ursula@empresa.cl", code).status_code == 400   # el código ya se usó
+        r = reset(other, "ursula@empresa.cl", token)
         assert r.status_code == 200
         assert r.json()["email"] == "ursula@empresa.cl"
         assert other.get("/api/v1/auth/me").json()["authenticated"] is True      # ingresa con la nueva
@@ -400,31 +416,54 @@ def test_reset_password_with_code_changes_password_and_closes_other_sessions(cli
     assert login(client, "ursula@empresa.cl", STRONG).status_code == 401
     assert login(client, "ursula@empresa.cl", NEW_PASSWORD).status_code == 200
     assert CHANGED_NOTICES == ["ursula@empresa.cl"]
-    assert reset(client, "ursula@empresa.cl", code, "OtraMas2028y").status_code == 400   # un solo uso
+    assert reset(client, "ursula@empresa.cl", token, "OtraMas2028y").status_code == 400   # un solo uso
+
+
+def test_password_cannot_change_without_verifying_code(client):
+    register(client, "pia@empresa.cl")
+    forgot(client, "pia@empresa.cl")
+    code = RESET_CODES["pia@empresa.cl"][-1]
+    for token in ("", code, "inventado-123"):              # ni el código ni un permiso falso sirven
+        r = reset(client, "pia@empresa.cl", token)
+        assert r.status_code == 400
+        assert "venció" in r.json()["detail"]
+    assert login(client, "pia@empresa.cl", STRONG).status_code == 200
 
 
 def test_reset_code_attempts_expiry_and_password_rules(client):
     register(client, "vale@empresa.cl")
     forgot(client, "vale@empresa.cl")
     code = RESET_CODES["vale@empresa.cl"][-1]
-    # Código correcto, pero contraseña débil o igual a la anterior: no gasta intentos.
-    assert reset(client, "vale@empresa.cl", code, "debil").status_code == 400
-    r = reset(client, "vale@empresa.cl", code, STRONG)
+    for remaining in (4, 3, 2, 1):
+        r = verify_code(client, "vale@empresa.cl", wrong_code(code))
+        assert f"Te quedan {remaining}" in r.json()["detail"]
+    assert "Superaste" in verify_code(client, "vale@empresa.cl", wrong_code(code)).json()["detail"]
+    assert verify_code(client, "vale@empresa.cl", code).status_code == 400
+    # Con un código nuevo y verificado, la contraseña débil o igual a la anterior se rechaza
+    # sin perder el permiso.
+    rate_limiter_reset()
+    forgot(client, "vale@empresa.cl")
+    token = token_for(client, "vale@empresa.cl", RESET_CODES["vale@empresa.cl"][-1])
+    assert reset(client, "vale@empresa.cl", token, "debil").status_code == 400
+    r = reset(client, "vale@empresa.cl", token, STRONG)
     assert r.status_code == 400
     assert "distinta" in r.json()["detail"]
-    for remaining in (4, 3, 2, 1):
-        r = reset(client, "vale@empresa.cl", wrong_code(code))
-        assert f"Te quedan {remaining}" in r.json()["detail"]
-    assert "Superaste" in reset(client, "vale@empresa.cl", wrong_code(code)).json()["detail"]
-    assert reset(client, "vale@empresa.cl", code).status_code == 400
+    # Un permiso vencido ya no sirve.
+    with SessionLocal() as db:
+        reset_row(db, "vale@empresa.cl").expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db.commit()
+    assert reset(client, "vale@empresa.cl", token).status_code == 400
     # Un código vencido tampoco sirve.
     rate_limiter_reset()
+    with SessionLocal() as db:
+        db.query(PasswordReset).delete()
+        db.commit()
     forgot(client, "vale@empresa.cl")
     code = RESET_CODES["vale@empresa.cl"][-1]
     with SessionLocal() as db:
         reset_row(db, "vale@empresa.cl").expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
         db.commit()
-    assert reset(client, "vale@empresa.cl", code).status_code == 400
+    assert verify_code(client, "vale@empresa.cl", code).status_code == 400
     assert login(client, "vale@empresa.cl", STRONG).status_code == 200      # la contraseña no cambió
 
 
@@ -440,8 +479,8 @@ def test_forgot_resend_waits_and_keeps_previous_code(client):
     assert len(RESET_CODES["walter@empresa.cl"]) == 2
     old, new = RESET_CODES["walter@empresa.cl"]
     if old != new:
-        assert reset(client, "walter@empresa.cl", old).status_code == 400
-    assert reset(client, "walter@empresa.cl", new).status_code == 200
+        assert verify_code(client, "walter@empresa.cl", old).status_code == 400
+    assert reset(client, "walter@empresa.cl", token_for(client, "walter@empresa.cl", new)).status_code == 200
 
 
 def rate_limiter_reset():
@@ -458,8 +497,10 @@ def test_registration_validates_rut_phone_and_name(client):
         (dict(PROFILE, rut="abc"), "formato"),
         (dict(PROFILE, phone="22345678"), "celular"),
         (dict(PROFILE, phone="+56 2 2345 6789"), "celular"),
-        (dict(PROFILE, full_name="Ana"), "nombre y apellido"),
-        (dict(PROFILE, full_name="<script>x</script> a"), "nombre y apellido"),
+        (dict(PROFILE, first_names=""), "nombres"),
+        (dict(PROFILE, last_names=""), "apellidos"),
+        (dict(PROFILE, first_names="<script>x</script>"), "nombres"),
+        (dict(PROFILE, last_names="Pérez 123"), "apellidos"),
     ]
     for profile, expected in cases:
         r = client.post("/api/v1/auth/register", json={**base, **profile}, headers=CSRF)
@@ -469,12 +510,13 @@ def test_registration_validates_rut_phone_and_name(client):
 
 
 def test_profile_is_normalized_and_visible_to_owner_and_admin(client):
-    profile = {"full_name": "  Yolanda   Díaz ", "rut": "5126663-3", "phone": "912345678", "company": ""}
+    profile = {"first_names": "  Yolanda  ", "last_names": " Díaz   Rojas ", "rut": "5126663-3", "phone": "912345678", "company": ""}
     r = client.post("/api/v1/auth/register", json={"email": "yoli@empresa.cl", "password": STRONG,
                                                     "accept_privacy": True, **profile}, headers=CSRF)
     assert r.status_code == 202
     me = verify(client, "yoli@empresa.cl", SENT_CODES["yoli@empresa.cl"][-1]).json()
-    assert (me["full_name"], me["rut"], me["phone"], me["company"]) == ("Yolanda Díaz", "5126663-3", "+56912345678", None)
+    assert (me["first_names"], me["last_names"]) == ("Yolanda", "Díaz Rojas")
+    assert (me["full_name"], me["rut"], me["phone"], me["company"]) == ("Yolanda Díaz Rojas", "5126663-3", "+56912345678", None)
     client.post("/api/v1/auth/logout", headers=CSRF)
     with SessionLocal() as db:
         db.add(User(email="admin3@admi.cl", password_hash=hash_password(STRONG), role="admin"))
@@ -539,7 +581,7 @@ def test_contact_yes_is_saved_and_admin_can_manage_it(client):
     assert guest["phone"] == "+56911112222"
     assert guest["has_account"] is False
     assert guest["security_score"] == data["security_score"]
-    assert account["full_name"] == PROFILE["full_name"]
+    assert account["full_name"] == f"{PROFILE['first_names']} {PROFILE['last_names']}"
     assert account["phone"] == "+56987654321"
     assert client.get("/api/v1/admin/stats").json()["pending_contacts"] >= 2
     r = client.patch(f"/api/v1/admin/contacts/{guest['id']}", json={"status": "contactado"}, headers=CSRF)

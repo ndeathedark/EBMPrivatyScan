@@ -126,6 +126,14 @@ def normalize_full_name(value: str) -> str:
     return name
 
 
+def normalize_name_part(value: str, label: str) -> str:
+    """Nombres o apellidos: solo letras (con tildes), espacios, apóstrofo, punto y guion."""
+    text = re.sub(r"\s+", " ", (value or "")).strip()
+    if len(text) > 60 or not NAME_RE.match(text):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Escribe tus {label} (solo letras).")
+    return text
+
+
 def normalize_company(value: str | None) -> str | None:
     company = re.sub(r"\s+", " ", (value or "")).strip()
     if not company:

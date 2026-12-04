@@ -7,7 +7,7 @@ const STATUS_LABELS = {
   CUMPLE: 'Sin brechas observadas', BRECHA: 'Posible brecha', ALERTA: 'Revisar',
   NO_CONCLUYENTE: 'No concluyente', NO_APLICA: 'No aplica', INFORMATIVO: 'Informativo',
 };
-const state = { whatsapp: null, user: null, audit: null, tokens: new Map(), authMode: 'login', pendingEmail: null, resendTimer: null };
+const state = { whatsapp: null, user: null, audit: null, tokens: new Map(), authMode: 'login', pendingEmail: null, resendTimer: null, resetToken: null };
 const $ = (id) => document.getElementById(id);
 
 // ------------------------------------------------------------------ API
@@ -544,7 +544,10 @@ function historyMessageRow(text, isError = false) {
 
 function renderAccountData() {
   const user = state.user || {};
-  const rows = [['Nombre', user.full_name], ['Correo', user.email], ['RUT', user.rut], ['Celular', user.phone],
+  const names = user.first_names
+    ? [['Nombres', user.first_names], ['Apellidos', user.last_names]]
+    : [['Nombre', user.full_name]];          // cuentas creadas antes de separar nombres y apellidos
+  const rows = [...names, ['Correo', user.email], ['RUT', user.rut], ['Celular', user.phone],
                 ['Empresa', user.company]];
   $('accountData').replaceChildren(...rows.flatMap(([label, value]) => {
     const dt = document.createElement('dt'); dt.textContent = label;
@@ -832,7 +835,8 @@ const AUTH_MODES = {
   register: { title: 'Crear cuenta', submit: 'Enviar código', switch: 'Ya tengo cuenta', help: 'Te enviaremos un código a tu correo para confirmar que es tuyo.' },
   verify: { title: 'Confirma tu correo', submit: 'Verificar', switch: 'Cambiar correo', help: '' },
   forgot: { title: 'Recuperar contraseña', submit: 'Enviar código', switch: 'Volver a ingresar', help: 'Escribe el correo de tu cuenta y te enviaremos un código de 6 dígitos para elegir una contraseña nueva.' },
-  reset: { title: 'Elige una contraseña nueva', submit: 'Cambiar contraseña', switch: 'Cambiar correo', help: '' },
+  reset: { title: 'Verifica el código', submit: 'Verificar código', switch: 'Cambiar correo', help: '' },
+  newpass: { title: 'Elige una contraseña nueva', submit: 'Cambiar contraseña', switch: 'Pedir otro código', help: '' },
 };
 
 function setAuthMode(mode) {
@@ -844,11 +848,12 @@ function setAuthMode(mode) {
   $('authSwitch').textContent = cfg.switch;
   $('authHelp').textContent = cfg.help;
   show($('authHelp'), Boolean(cfg.help));
-  show($('credentialsStep'), !codeStep);
   show($('passwordWrap'), mode === 'login' || mode === 'register');
   show($('forgotWrap'), mode === 'login');
   show($('verifyStep'), mode === 'verify');
   show($('resetStep'), mode === 'reset');
+  show($('newPasswordStep'), mode === 'newpass');
+  show($('credentialsStep'), !codeStep && mode !== 'newpass');
   show($('resendRow'), codeStep);
   $('authPassword').autocomplete = mode === 'register' ? 'new-password' : 'current-password';
   show($('pwHelp'), mode === 'register');
@@ -856,11 +861,32 @@ function setAuthMode(mode) {
   show($('profileFields'), mode === 'register');
   message($('authError'), '');
   if (!codeStep) stopResendTimer();
+  if (mode !== 'newpass') state.resetToken = null;
+  hidePasswords();
+}
+
+// Botón del ojo: muestra u oculta la contraseña escrita para que la persona la revise.
+function togglePassword(button) {
+  const input = $(button.getAttribute('aria-controls'));
+  const visible = input.type === 'password';
+  input.type = visible ? 'text' : 'password';
+  button.setAttribute('aria-pressed', String(visible));
+  button.setAttribute('aria-label', visible ? 'Ocultar contraseña' : 'Mostrar contraseña');
+  input.focus();
+}
+
+function hidePasswords() {
+  document.querySelectorAll('.pw-toggle').forEach((button) => {
+    $(button.getAttribute('aria-controls')).type = 'password';
+    button.setAttribute('aria-pressed', 'false');
+    button.setAttribute('aria-label', 'Mostrar contraseña');
+  });
 }
 
 function openAuth(mode = 'login') {
   $('authForm').reset();
   state.pendingEmail = null;
+  state.resetToken = null;
   setAuthMode(mode);
   $('authDialog').showModal();
   $('authEmail').focus();
@@ -892,7 +918,7 @@ function showCodeStep(mode, data) {
   $(`${prefix}Email`).textContent = data.email;
   $(`${prefix}Minutes`).textContent = String(data.expires_in_minutes);
   $(`${prefix}Code`).value = '';
-  if (mode === 'reset') $('resetPassword').value = '';
+  $('resetPassword').value = '';
   setAuthMode(mode);
   startResendTimer(data.resend_after_seconds);
   $(`${prefix}Code`).focus();
@@ -901,7 +927,9 @@ function showCodeStep(mode, data) {
 async function finishLogin(user) {
   state.user = user;
   state.pendingEmail = null;
+  state.resetToken = null;
   stopResendTimer();
+  hidePasswords();
   $('authDialog').close();
   renderSession();
   await unlockCurrentAudit();
@@ -971,12 +999,15 @@ function phoneIsValid(value) {
   return /^9\d{8}$/.test(digits);
 }
 
+const NAME_RE = /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ'’. -]{2,60}$/;
+
 function readProfile() {
   const profile = {
-    full_name: $('regName').value.trim(), rut: $('regRut').value.trim(),
-    phone: $('regPhone').value.trim(), company: $('regCompany').value.trim(),
+    first_names: $('regFirstNames').value.trim(), last_names: $('regLastNames').value.trim(),
+    rut: $('regRut').value.trim(), phone: $('regPhone').value.trim(), company: $('regCompany').value.trim(),
   };
-  if (profile.full_name.split(/\s+/).length < 2) return [null, 'Escribe tu nombre y apellido.', 'regName'];
+  if (!NAME_RE.test(profile.first_names)) return [null, 'Escribe tus nombres (solo letras).', 'regFirstNames'];
+  if (!NAME_RE.test(profile.last_names)) return [null, 'Escribe tus apellidos (solo letras).', 'regLastNames'];
   if (!rutIsValid(profile.rut)) return [null, 'El RUT no es válido: revisa el número y el dígito verificador.', 'regRut'];
   if (!phoneIsValid(profile.phone)) return [null, 'El celular debe ser chileno, de 9 dígitos y comenzar con 9.', 'regPhone'];
   return [profile, null, null];
@@ -1007,22 +1038,41 @@ async function submitCode() {
   }
 }
 
-async function submitReset() {
+function backToForgot() {
+  setAuthMode('forgot');
+  $('authEmail').value = state.pendingEmail || '';
+}
+
+// Paso 2 de la recuperación: primero se comprueba el código; recién entonces se pide la contraseña.
+async function submitResetCode() {
   const code = readCode('resetCode');
   if (!code) return;
+  try {
+    const data = await api('/auth/password/verify-code', { method: 'POST', body: { email: state.pendingEmail, code } });
+    stopResendTimer();
+    setAuthMode('newpass');
+    state.resetToken = data.reset_token;
+    $('newPasswordEmail').textContent = state.pendingEmail;
+    $('resetPassword').value = '';
+    $('resetPassword').focus();
+  } catch (err) {
+    // Código vencido o demasiados intentos: se vuelve a pedir el correo.
+    if (/solicita|venci/i.test(err.message)) backToForgot();
+    throw err;
+  }
+}
+
+// Paso 3: con el permiso que entregó el servidor al verificar el código, se guarda la contraseña.
+async function submitNewPassword() {
   const newPassword = $('resetPassword').value;
   if (!newPassword) { message($('authError'), 'Escribe tu contraseña nueva.', 'error'); $('resetPassword').focus(); return; }
   try {
     await finishLogin(await api('/auth/password/reset', {
-      method: 'POST', body: { email: state.pendingEmail, code, new_password: newPassword },
+      method: 'POST', body: { email: state.pendingEmail, reset_token: state.resetToken, new_password: newPassword },
     }));
-  } catch (err) {
     $('resetPassword').value = '';
-    // Código vencido o demasiados intentos: se vuelve a pedir el correo.
-    if (/solicita|venci/i.test(err.message)) {
-      setAuthMode('forgot');
-      $('authEmail').value = state.pendingEmail || '';
-    }
+  } catch (err) {
+    if (/venci/i.test(err.message)) { $('resetPassword').value = ''; backToForgot(); }
     throw err;
   }
 }
@@ -1032,7 +1082,8 @@ async function onAuthSubmit(event) {
   $('authSubmit').disabled = true;
   try {
     if (state.authMode === 'verify') await submitCode();
-    else if (state.authMode === 'reset') await submitReset();
+    else if (state.authMode === 'reset') await submitResetCode();
+    else if (state.authMode === 'newpass') await submitNewPassword();
     else await submitCredentials(state.authMode);
   } catch (err) {
     message($('authError'), err.message, 'error');
@@ -1060,9 +1111,9 @@ async function onResendCode() {
 }
 
 function onAuthSwitch() {
-  const back = { verify: 'register', reset: 'forgot', forgot: 'login', login: 'register', register: 'login' };
+  const back = { verify: 'register', reset: 'forgot', newpass: 'forgot', forgot: 'login', login: 'register', register: 'login' };
   const next = back[state.authMode];
-  const keepEmail = state.authMode === 'verify' || state.authMode === 'reset';
+  const keepEmail = ['verify', 'reset', 'newpass'].includes(state.authMode);
   setAuthMode(next);
   if (keepEmail) $('authEmail').value = state.pendingEmail || '';
   $('authEmail').focus();
@@ -1141,7 +1192,8 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btnContactNo').addEventListener('click', () => { void onContactNo(); });
   $('btnContactCancel').addEventListener('click', () => { show($('contactForm'), false); show($('contactButtons'), true); });
   $('contactForm').addEventListener('submit', (event) => { void onContactSubmit(event); });
-  $('authCancel').addEventListener('click', () => { stopResendTimer(); $('authDialog').close(); });
+  $('authCancel').addEventListener('click', () => { stopResendTimer(); hidePasswords(); $('authDialog').close(); });
+  document.querySelectorAll('.pw-toggle').forEach((b) => b.addEventListener('click', () => togglePassword(b)));
   $('authForm').addEventListener('submit', (event) => { void onAuthSubmit(event); });
   void refreshSession();
   void loadPublicConfig();

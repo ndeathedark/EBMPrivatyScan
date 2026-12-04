@@ -4,17 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
   <title>EBMPrivatyScan: diagnóstico de privacidad web</title>
-  <link rel="stylesheet" href="styles.css?v=2.11">
-  <script src="app.js?v=2.11" defer></script>
+  <link rel="stylesheet" href="styles.css?v=3.0">
+  <script src="app.js?v=3.0" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Saltar al contenido</a>
 
   <header class="topbar">
     <div class="wrap topbar-inner">
-      <a class="brand" href="./" aria-label="EBMPrivatyScan, inicio">EBMPrivatyScan</a>
+      <a class="brand" href="./" aria-label="EBMPrivatyScan, inicio"><span class="brand-mark" aria-hidden="true"></span><span>EBM<b>PrivatyScan</b></span></a>
       <nav class="nav" aria-label="Secciones">
         <button type="button" class="nav-link" data-view="evaluator" aria-current="page">Analizar</button>
         <button type="button" class="nav-link" data-view="history" id="navHistory" hidden>Mi historial</button>
@@ -29,7 +30,9 @@
   <main id="main" class="wrap">
     <!-- ===================== Evaluador ===================== -->
     <section id="viewEvaluator" aria-labelledby="evalTitle">
+      <div class="hero">
       <div class="intro">
+        <p class="eyebrow">Ley N° 21.719 · Protección de datos</p>
         <h1 id="evalTitle">¿Qué ve una persona —y qué ven los rastreadores— cuando entra a tu sitio?</h1>
         <p class="lead">
           Revisamos la parte pública de un sitio web y te mostramos, en lenguaje simple, la evidencia relacionada con
@@ -52,6 +55,7 @@
         </label>
         <p id="formError" class="notice notice-error" role="alert" hidden></p>
       </form>
+      </div>
 
       <output id="loading" class="loading" aria-live="polite" hidden>
         <div class="scan-visual" aria-hidden="true">
@@ -128,6 +132,7 @@
         </form>
         <output id="actionMsg" class="notice" aria-live="polite" hidden></output>
 
+        <div class="followup">
         <section class="contact-ask" id="contactAsk" hidden aria-labelledby="contactTitle">
           <h3 id="contactTitle">¿Quieres que nuestro equipo te contacte para ayudarte a mejorar tu sitio?</h3>
           <p class="help">Te contactaremos solo para conversar sobre los resultados de este análisis.</p>
@@ -172,6 +177,7 @@
             Escríbenos por WhatsApp
           </a>
         </section>
+        </div>
 
         <p class="disclaimer">
           Diagnóstico automatizado y preliminar de la evidencia visible desde un navegador. No es una certificación de
@@ -203,6 +209,7 @@
           <button type="button" class="btn" id="btnRefresh">Actualizar</button>
         </div>
       </div>
+      <div class="history-layout">
       <div class="table-wrap">
         <table class="history">
           <thead><tr><th scope="col">Sitio</th><th scope="col">Seguridad</th><th scope="col">Fecha</th><th scope="col"><span class="sr-only">Acciones</span></th></tr></thead>
@@ -214,6 +221,7 @@
         <h2 id="accountTitle">Tus datos</h2>
         <dl class="account-data" id="accountData"></dl>
       </section>
+      </div>
 
       <details class="danger-zone">
         <summary>Eliminar mi cuenta</summary>
@@ -221,7 +229,13 @@
           <p>Se eliminarán tu cuenta y todos tus análisis de forma permanente.</p>
           <label for="deletePassword" class="field-label">Confirma con tu contraseña</label>
           <div class="input-row">
-            <input type="password" id="deletePassword" autocomplete="current-password" required maxlength="128">
+            <div class="pw-field">
+              <input type="password" id="deletePassword" autocomplete="current-password" required maxlength="128">
+              <button type="button" class="pw-toggle" aria-controls="deletePassword" aria-label="Mostrar contraseña" aria-pressed="false">
+            <svg class="eye-open" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+            <svg class="eye-closed" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 3l18 18M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.8 9.8 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+          </button>
+            </div>
             <button type="submit" class="btn btn-danger">Eliminar cuenta</button>
           </div>
         </form>
@@ -288,15 +302,25 @@
         <input type="email" id="authEmail" autocomplete="email" required maxlength="254">
         <div id="passwordWrap">
           <label for="authPassword" class="field-label">Contraseña</label>
-          <input type="password" id="authPassword" autocomplete="current-password" required maxlength="128" aria-describedby="pwHelp">
+          <div class="pw-field">
+            <input type="password" id="authPassword" autocomplete="current-password" required maxlength="128" aria-describedby="pwHelp">
+            <button type="button" class="pw-toggle" aria-controls="authPassword" aria-label="Mostrar contraseña" aria-pressed="false">
+            <svg class="eye-open" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+            <svg class="eye-closed" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 3l18 18M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.8 9.8 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+          </button>
+          </div>
           <p class="help" id="pwHelp" hidden>Mínimo 10 caracteres, con mayúsculas, minúsculas y un número.</p>
           <p class="forgot-row" id="forgotWrap">
             <button type="button" class="btn btn-link" id="btnForgot">¿Olvidaste tu contraseña?</button>
           </p>
         </div>
         <div id="profileFields" hidden>
-          <label for="regName" class="field-label">Nombre y apellido</label>
-          <input type="text" id="regName" autocomplete="name" maxlength="120">
+          <div class="grid-2">
+            <div><label for="regFirstNames" class="field-label">Nombres</label>
+              <input type="text" id="regFirstNames" autocomplete="given-name" maxlength="60" placeholder="Ana María"></div>
+            <div><label for="regLastNames" class="field-label">Apellidos</label>
+              <input type="text" id="regLastNames" autocomplete="family-name" maxlength="60" placeholder="Pérez Soto"></div>
+          </div>
           <div class="grid-2">
             <div><label for="regRut" class="field-label">RUT</label>
               <input type="text" id="regRut" autocomplete="off" maxlength="12" placeholder="12.345.678-5" aria-describedby="rutHelp"></div>
@@ -324,9 +348,18 @@
         <label for="resetCode" class="field-label">Código de recuperación</label>
         <input type="text" id="resetCode" class="code-input" inputmode="numeric" autocomplete="one-time-code"
                pattern="[0-9]{6}" maxlength="6" aria-describedby="resetCodeHelp">
-        <p class="help" id="resetCodeHelp">El código vence en <span id="resetMinutes">15</span> minutos.</p>
+        <p class="help" id="resetCodeHelp">El código vence en <span id="resetMinutes">15</span> minutos. Primero lo verificamos y luego eliges la contraseña nueva.</p>
+      </div>
+      <div id="newPasswordStep" hidden>
+        <p class="notice notice-ok">Código verificado. Ahora elige tu contraseña nueva para <strong id="newPasswordEmail"></strong>.</p>
         <label for="resetPassword" class="field-label">Contraseña nueva</label>
-        <input type="password" id="resetPassword" autocomplete="new-password" maxlength="128" aria-describedby="resetPwHelp">
+        <div class="pw-field">
+          <input type="password" id="resetPassword" autocomplete="new-password" maxlength="128" aria-describedby="resetPwHelp">
+          <button type="button" class="pw-toggle" aria-controls="resetPassword" aria-label="Mostrar contraseña" aria-pressed="false">
+            <svg class="eye-open" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+            <svg class="eye-closed" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 3l18 18M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.8 9.8 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+          </button>
+        </div>
         <p class="help" id="resetPwHelp">Mínimo 10 caracteres, con mayúsculas, minúsculas y un número. Al cambiarla se cierran las sesiones abiertas en otros dispositivos.</p>
       </div>
       <p class="help resend-row" id="resendRow" hidden>
