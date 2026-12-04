@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, field_validator
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -36,12 +36,21 @@ from ..services.url_guard import UnsafeTargetError, validate_public_url
 logger = logging.getLogger("ebm.audits")
 router = APIRouter(prefix="/api/v1", tags=["auditorías"])
 
+MAX_URL_LENGTH = 2048
 _audit_slots = asyncio.Semaphore(settings.max_concurrent_audits)
 
 
 class AuditRequest(BaseModel):
     url: HttpUrl
     authorized: bool = Field(default=False, description="Declaración de autorización para analizar el sitio")
+
+    @field_validator("url")
+    @classmethod
+    def url_max_length(cls, value: HttpUrl) -> HttpUrl:
+        # Mismo largo que la columna audits.url (VARCHAR(2048)); SQLite no lo aplica por sí solo.
+        if len(str(value)) > MAX_URL_LENGTH:
+            raise ValueError(f"La URL supera el largo máximo de {MAX_URL_LENGTH} caracteres.")
+        return value
 
 
 class EmailRequest(BaseModel):

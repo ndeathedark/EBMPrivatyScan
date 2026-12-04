@@ -60,6 +60,11 @@ class Settings:
     smtp_from: str = field(default_factory=lambda: os.getenv("SMTP_FROM", ""))
     smtp_starttls: bool = field(default_factory=lambda: _env_bool("SMTP_STARTTLS", True))
 
+    # Verificación del correo al crear una cuenta (código de 6 dígitos)
+    verification_code_minutes: int = field(default_factory=lambda: _env_int("VERIFICATION_CODE_MINUTES", 15, 5))
+    verification_max_attempts: int = field(default_factory=lambda: _env_int("VERIFICATION_MAX_ATTEMPTS", 5, 3))
+    verification_resend_seconds: int = field(default_factory=lambda: _env_int("VERIFICATION_RESEND_SECONDS", 60, 30))
+
     # Solo para pruebas automatizadas: permite destinos locales. Nunca en producción.
     allow_private_targets: bool = field(default_factory=lambda: _env_bool("ALLOW_PRIVATE_TARGETS", False))
 

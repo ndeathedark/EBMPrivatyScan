@@ -25,6 +25,25 @@ class User(Base):
     audits = relationship("AuditRecord", back_populates="owner", cascade="all, delete-orphan")
 
 
+class PendingRegistration(Base):
+    """Registro a la espera de confirmar el correo con un código de 6 dígitos.
+
+    La cuenta (User) recién se crea cuando el código es correcto: así un correo ajeno
+    no queda asociado a una cuenta y las cuentas existentes no requieren migración.
+    Solo se guardan hashes: scrypt para la contraseña y HMAC-SHA256 para el código.
+    """
+    __tablename__ = "pending_registrations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(254), unique=True, index=True, nullable=False)
+    password_hash = Column(String(255), nullable=False)
+    code_hash = Column(String(64), nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_sent_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+
+
 class AuditRecord(Base):
     __tablename__ = "audits"
 

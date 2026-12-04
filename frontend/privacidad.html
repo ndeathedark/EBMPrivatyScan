@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light dark">
   <title>Política de privacidad de EBMPrivatyScan</title>
-  <link rel="stylesheet" href="styles.css?v=2.5">
+  <link rel="stylesheet" href="styles.css?v=2.7">
 </head>
 <body>
   <header class="topbar">
@@ -27,6 +27,9 @@
         tienes cuenta, guardarlo en tu historial.</li>
       <li><strong>Correo y contraseña (solo si creas una cuenta):</strong> para identificarte. La contraseña se guarda
         cifrada con un algoritmo de derivación (scrypt); nadie puede leerla.</li>
+      <li><strong>Código de verificación del correo:</strong> al crear una cuenta te enviamos un código de 6 dígitos
+        para confirmar que el correo es tuyo. Mientras no lo confirmes, guardamos el correo, la contraseña cifrada y el
+        código cifrado; si no se confirma en 15 minutos, ese registro se elimina y la cuenta no se crea.</li>
       <li><strong>Correo de destino de un informe:</strong> se usa solo para ese envío y no se almacena.</li>
       <li><strong>Dirección IP:</strong> se usa de forma temporal, en memoria, para limitar abusos (cantidad de
         solicitudes). No se guarda en la base de datos.</li>

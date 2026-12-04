@@ -16,9 +16,13 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import main  # noqa: E402
 from app.routers import audits as audits_router  # noqa: E402
+from app.routers import auth as auth_router  # noqa: E402
 from app.security import rate_limiter  # noqa: E402
 
 CSRF = {"X-Requested-With": "EBMPrivatyScan"}
+
+# Códigos de verificación "enviados" durante cada prueba: {correo: [códigos]}
+SENT_CODES: dict[str, list[str]] = {}
 
 FAKE_TARGET = {"url": "https://ejemplo.cl/", "scheme": "https", "hostname": "ejemplo.cl", "port": 443,
                "addresses": ["93.184.215.14"]}
@@ -57,6 +61,12 @@ def _mock_network(monkeypatch):
     monkeypatch.setattr(audits_router.dom_inspector, "inspect_website_dom", fake_dom)
     monkeypatch.setattr(audits_router, "check_tls", lambda *a, **k: FAKE_TLS)
     monkeypatch.setattr(audits_router, "validate_public_url", fake_validate)
+
+    def fake_send_code(to_address, code, minutes):
+        SENT_CODES.setdefault(to_address, []).append(code)
+
+    SENT_CODES.clear()
+    monkeypatch.setattr(auth_router, "send_verification_email", fake_send_code)
     rate_limiter.reset()
 
 

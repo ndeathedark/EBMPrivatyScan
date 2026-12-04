@@ -72,6 +72,18 @@ def validate_password_policy(password: str) -> None:
         )
 
 
+def new_verification_code() -> str:
+    """Código numérico de 6 dígitos generado con un RNG criptográfico."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def hash_verification_code(email: str, code: str) -> str:
+    """HMAC-SHA256 con SECRET_KEY: el código nunca se guarda en texto plano y,
+    al depender del correo, no sirve para verificar otro registro."""
+    message = f"{email}:{code}".encode("utf-8")
+    return hmac.new(settings.secret_key.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
 def normalize_email(email: str) -> str:
     email = (email or "").strip().lower()
     if len(email) > 254 or not EMAIL_RE.match(email):

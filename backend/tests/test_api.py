@@ -1,11 +1,11 @@
 from datetime import datetime, timedelta, timezone
 
 from app.database import SessionLocal
-from app.models.audit import AuditRecord, User
+from app.models.audit import AuditRecord, PendingRegistration, User
 from app.security import hash_password
 from app.services.retention import purge_expired
 
-from .conftest import CSRF
+from .conftest import CSRF, SENT_CODES
 
 AUDIT = {"url": "https://ejemplo.cl", "authorized": True}
 STRONG = "ClaveSegura2026"
@@ -17,10 +17,25 @@ def guest_audit(client):
     return r.json()
 
 
-def register(client, email):
+def start_registration(client, email):
     r = client.post("/api/v1/auth/register", json={"email": email, "password": STRONG, "accept_privacy": True},
                     headers=CSRF)
+    assert r.status_code == 202, r.text
+    return SENT_CODES[email][-1]
+
+
+def verify(client, email, code):
+    return client.post("/api/v1/auth/verify", json={"email": email, "code": code}, headers=CSRF)
+
+
+def register(client, email):
+    """Registro completo: pide el código y lo confirma (crea la cuenta e inicia sesión)."""
+    r = verify(client, email, start_registration(client, email))
     assert r.status_code == 201, r.text
+
+
+def wrong_code(code):
+    return f"{(int(code) + 1) % 1_000_000:06d}"
 
 
 def test_csrf_header_required(client):
@@ -36,6 +51,12 @@ def test_invalid_and_private_urls(client):
     assert client.post("/api/v1/audit/quick", json={"url": "not-a-url", "authorized": True}, headers=CSRF).status_code == 422
     r = client.post("/api/v1/audit/quick", json={"url": "http://127.0.0.1/", "authorized": True}, headers=CSRF)
     assert r.status_code == 400
+
+
+def test_url_too_long_is_rejected(client):
+    url = "https://ejemplo.cl/" + "a" * 2030          # 2.049 caracteres
+    r = client.post("/api/v1/audit/quick", json={"url": url, "authorized": True}, headers=CSRF)
+    assert r.status_code == 422
 
 
 def test_guest_sees_only_risk(client):
@@ -208,3 +229,113 @@ def test_admin_sees_users_and_full_history_without_passwords(client):
 def test_regular_user_cannot_list_users(client):
     register(client, "juan@empresa.cl")
     assert client.get("/api/v1/admin/users").status_code == 403
+
+
+# ------------------------------------------------------- verificación del correo
+def test_account_is_created_only_after_email_code(client):
+    code = start_registration(client, "kari@empresa.cl")
+    assert len(code) == 6 and code.isdigit()
+    # Antes de confirmar: no hay cuenta, ni sesión, ni se puede iniciar sesión.
+    assert client.get("/api/v1/auth/me").json() == {"authenticated": False}
+    with SessionLocal() as db:
+        assert db.query(User).filter(User.email == "kari@empresa.cl").first() is None
+    r = client.post("/api/v1/auth/login", json={"email": "kari@empresa.cl", "password": STRONG}, headers=CSRF)
+    assert r.status_code == 401
+    # Con el código correcto se crea la cuenta y queda la sesión iniciada.
+    r = verify(client, "kari@empresa.cl", code)
+    assert r.status_code == 201 and r.json()["email"] == "kari@empresa.cl"
+    assert client.get("/api/v1/auth/me").json()["authenticated"] is True
+    with SessionLocal() as db:
+        assert db.query(PendingRegistration).filter_by(email="kari@empresa.cl").first() is None
+    # El código no sirve dos veces y el correo ya no se puede volver a registrar.
+    assert verify(client, "kari@empresa.cl", code).status_code == 400
+    r = client.post("/api/v1/auth/register", json={"email": "kari@empresa.cl", "password": STRONG,
+                                                    "accept_privacy": True}, headers=CSRF)
+    assert r.status_code == 400
+
+
+def test_code_is_stored_only_as_hash(client):
+    code = start_registration(client, "lia@empresa.cl")
+    with SessionLocal() as db:
+        pending = db.query(PendingRegistration).filter_by(email="lia@empresa.cl").one()
+        assert code not in pending.code_hash and len(pending.code_hash) == 64
+        assert STRONG not in pending.password_hash and pending.password_hash.startswith("scrypt$")
+
+
+def test_wrong_code_attempts_and_lockout(client):
+    code = start_registration(client, "mario@empresa.cl")
+    assert verify(client, "mario@empresa.cl", "12ab56").status_code == 400
+    for remaining in (4, 3, 2, 1):
+        r = verify(client, "mario@empresa.cl", wrong_code(code))
+        assert r.status_code == 400 and f"Te quedan {remaining}" in r.json()["detail"]
+    r = verify(client, "mario@empresa.cl", wrong_code(code))
+    assert "Superaste" in r.json()["detail"]
+    # Tras el bloqueo, ni el código correcto sirve: hay que registrarse de nuevo.
+    assert verify(client, "mario@empresa.cl", code).status_code == 400
+
+
+def test_expired_code_is_rejected(client):
+    code = start_registration(client, "nora@empresa.cl")
+    with SessionLocal() as db:
+        pending = db.query(PendingRegistration).filter_by(email="nora@empresa.cl").one()
+        pending.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db.commit()
+    assert verify(client, "nora@empresa.cl", code).status_code == 400
+    with SessionLocal() as db:
+        assert db.query(PendingRegistration).filter_by(email="nora@empresa.cl").first() is None
+
+
+def test_resend_code_has_cooldown_and_replaces_old_code(client):
+    old = start_registration(client, "olga@empresa.cl")
+    r = client.post("/api/v1/auth/resend-code", json={"email": "olga@empresa.cl"}, headers=CSRF)
+    assert r.status_code == 429 and "Retry-After" in r.headers
+    with SessionLocal() as db:
+        pending = db.query(PendingRegistration).filter_by(email="olga@empresa.cl").one()
+        pending.last_sent_at = datetime.now(timezone.utc) - timedelta(minutes=2)
+        db.commit()
+    r = client.post("/api/v1/auth/resend-code", json={"email": "olga@empresa.cl"}, headers=CSRF)
+    assert r.status_code == 200
+    new = SENT_CODES["olga@empresa.cl"][-1]
+    if new != old:
+        assert verify(client, "olga@empresa.cl", old).status_code == 400
+    assert verify(client, "olga@empresa.cl", new).status_code == 201
+
+
+def test_failed_delivery_does_not_leave_pending_registration(client, monkeypatch):
+    from app.routers import auth as auth_router
+    from app.services.mailer import MailDeliveryError
+
+    def broken(*_args, **_kwargs):
+        raise MailDeliveryError("sin conexión")
+
+    monkeypatch.setattr(auth_router, "send_verification_email", broken)
+    r = client.post("/api/v1/auth/register", json={"email": "pia@empresa.cl", "password": STRONG,
+                                                    "accept_privacy": True}, headers=CSRF)
+    assert r.status_code == 502
+    with SessionLocal() as db:
+        assert db.query(PendingRegistration).filter_by(email="pia@empresa.cl").first() is None
+
+
+def test_retention_removes_expired_pending_registrations(client):
+    start_registration(client, "quique@empresa.cl")
+    with SessionLocal() as db:
+        pending = db.query(PendingRegistration).filter_by(email="quique@empresa.cl").one()
+        pending.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db.commit()
+        purge_expired(db)
+        assert db.query(PendingRegistration).filter_by(email="quique@empresa.cl").first() is None
+
+
+def test_without_smtp_in_development_code_goes_to_log(client, monkeypatch, caplog):
+    from app.routers import auth as auth_router
+    from app.services.mailer import send_verification_email
+
+    monkeypatch.setattr(auth_router, "send_verification_email", send_verification_email)  # SMTP sin configurar
+    with caplog.at_level("WARNING", logger="ebm.auth"):
+        r = client.post("/api/v1/auth/register", json={"email": "rosa@empresa.cl", "password": STRONG,
+                                                        "accept_privacy": True}, headers=CSRF)
+    assert r.status_code == 202
+    logged = [m for m in caplog.messages if "Código de verificación" in m]
+    assert logged and "rosa@empresa.cl" not in logged[0]          # el correo se enmascara en el log
+    code = logged[0].rsplit(" ", 1)[-1]
+    assert verify(client, "rosa@empresa.cl", code).status_code == 201
