@@ -101,7 +101,8 @@ def test_pdf_policy_text_is_extracted_and_analysed():
     from app.services.pdf_policy import looks_like_pdf_url, pdf_text
     text = pdf_text(_policy_pdf_bytes())
     analysis = analyse_policy_text(text)
-    assert analysis["mentions_law_21719"] and analysis["has_contact_email"]
+    assert analysis["mentions_law_21719"]
+    assert analysis["has_contact_email"]
     assert looks_like_pdf_url("https://cdn.empresa.cl/docs/Politica_Privacidad_2025.PDF")
     assert not looks_like_pdf_url("https://empresa.cl/politica-de-privacidad/")
 
@@ -114,5 +115,16 @@ def test_pdf_download_never_reaches_private_addresses():
 
 
 def test_policy_scripts_traverse_shadow_dom_and_skip_hash_links():
-    assert "shadowRoot" in dom_inspector.POLICY_LINKS_JS and "shadowRoot" in dom_inspector.BANNER_JS
-    assert "javascript:" in dom_inspector.POLICY_LINKS_JS and "aviso-fijo" in dom_inspector.BANNER_JS
+    assert "shadowRoot" in dom_inspector.POLICY_LINKS_JS
+    assert "shadowRoot" in dom_inspector.BANNER_JS
+    assert "javascript:" in dom_inspector.POLICY_LINKS_JS
+    assert "aviso-fijo" in dom_inspector.BANNER_JS
+
+
+def test_pdf_download_uses_strict_tls():
+    import ssl
+    from app.services.pdf_policy import _tls_context
+    context = _tls_context()
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+    assert context.minimum_version >= ssl.TLSVersion.TLSv1_2

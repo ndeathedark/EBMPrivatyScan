@@ -261,6 +261,7 @@ async (paths) => {
   return null;
 }
 """
+UNREADABLE_POLICY = "No se pudo abrir la página de la política para leer su contenido."
 POLICY_PATHS = ["/politica-de-privacidad/", "/politicas-de-privacidad/", "/privacidad/", "/politica-privacidad/",
                 "/privacy-policy/", "/aviso-de-privacidad/", "/proteccion-de-datos/"]
 POLICY_WORDS_RE = re.compile(r"privacidad|datos personales|protecci.n de datos|privacy",
@@ -524,54 +525,74 @@ class _Inspection:
         finally:
             await page.close()
 
+    @staticmethod
+    def _is_policy(link: dict, text: str | None, fmt: str) -> bool:
+        if not text:
+            return False
+        return looks_like_privacy_policy(text) or (link["score"] >= 3 and fmt == "pdf" and bool(text.strip()))
+
+    async def _try_links(self, context, links: list, visited: set) -> tuple:
+        """Prueba enlaces candidatos. Devuelve (encontrada, páginas centrales, enlace ilegible)."""
+        hubs, unreadable = [], None
+        for link in links:
+            visited.add(link["href"])
+            text, sublinks, fmt = await self._read_page(context, link["href"])
+            if self._is_policy(link, text, fmt):
+                return (link, text, fmt), hubs, unreadable
+            if text is None:
+                unreadable = unreadable or dict(link, format=fmt)
+            else:
+                hubs.append((link, sublinks))
+        return None, hubs, unreadable
+
+    async def _try_hubs(self, context, hubs: list, visited: set) -> tuple:
+        """Un nivel más: páginas «centrales» de documentos legales que enlazan a la política."""
+        unreadable = None
+        for hub, sublinks in hubs:
+            candidates = [sub for sub in sublinks if sub["score"] >= 3 and sub["href"] not in visited][:2]
+            found, _, sub_unreadable = await self._try_links(context, candidates, visited)
+            if found:
+                return found + (hub["href"],), unreadable
+            unreadable = unreadable or sub_unreadable
+        return None, unreadable
+
+    async def _probe_unlinked(self, context, policy: dict) -> dict:
+        """Sin enlace útil: ¿existe la política aunque la página no la enlace?"""
+        found = await _safe_eval_args(self.page, POLICY_PROBE_JS, POLICY_PATHS, None)
+        if not found:
+            return policy
+        text, _, fmt = await self._read_page(context, found)
+        policy.update(url=found[:2048], linked=False, fetched=text is not None, format=fmt,
+                      analysis=analyse_policy_text(text) if text else None)
+        if text is None:
+            policy["error"] = UNREADABLE_POLICY
+        return policy
+
     async def read_policy(self, context, policy_links: list) -> dict:
         """Busca la política (enlace en la página, una página «central» de políticas o,
         si no hay enlaces, rutas habituales del sitio) y extrae solo datos explícitos (RF07)."""
         policy = {"url": None, "link_text": None, "linked": False, "fetched": False, "error": None,
                   "analysis": None, "format": None, "via": None}
         self.phase = "policy"
-        unreadable = None
-        visited = set()
-
-        def accept(link: dict, text: str, fmt: str, via: str | None = None) -> dict:
+        visited: set = set()
+        # Se prueban hasta 3 enlaces: el primero cuyo contenido trate de privacidad.
+        found, hubs, unreadable = await self._try_links(context, policy_links[:3], visited)
+        via = None
+        if not found:
+            found, hub_unreadable = await self._try_hubs(context, hubs, visited)
+            unreadable = unreadable or hub_unreadable
+            if found:
+                *found, via = found
+        if found:
+            link, text, fmt = found
             policy.update(url=link["href"], link_text=link["text"], linked=True, fetched=True,
                           analysis=analyse_policy_text(text), format=fmt, via=via)
             return policy
-
-        hubs = []
-        # Se prueban hasta 3 enlaces: el primero cuyo contenido trate de privacidad.
-        for link in policy_links[:3]:
-            visited.add(link["href"])
-            text, sublinks, fmt = await self._read_page(context, link["href"])
-            if text is None:
-                unreadable = unreadable or dict(link, format=fmt)
-                continue
-            if looks_like_privacy_policy(text) or (link["score"] >= 3 and fmt == "pdf" and text.strip()):
-                return accept(link, text, fmt)
-            hubs.append((link, sublinks))
-        # Un nivel más: páginas «centrales» de documentos legales que enlazan a la política.
-        for hub, sublinks in hubs:
-            for sub in [s for s in sublinks if s["score"] >= 3 and s["href"] not in visited][:2]:
-                visited.add(sub["href"])
-                text, _, fmt = await self._read_page(context, sub["href"])
-                if text and looks_like_privacy_policy(text):
-                    return accept(sub, text, fmt, via=hub["href"])
-                if text is None and unreadable is None:
-                    unreadable = dict(sub, format=fmt)
         if unreadable is not None and unreadable["score"] >= 2:
             policy.update(url=unreadable["href"], link_text=unreadable["text"], linked=True,
-                          format=unreadable.get("format"),
-                          error="No se pudo abrir la página de la política para leer su contenido.")
+                          format=unreadable.get("format"), error=UNREADABLE_POLICY)
             return policy
-        # Sin enlace útil: ¿existe la política aunque la página no la enlace?
-        found = await _safe_eval_args(self.page, POLICY_PROBE_JS, POLICY_PATHS, None)
-        if found:
-            text, _, fmt = await self._read_page(context, found)
-            policy.update(url=found[:2048], linked=False, fetched=text is not None, format=fmt,
-                          analysis=analyse_policy_text(text) if text else None)
-            if text is None:
-                policy["error"] = "No se pudo abrir la página de la política para leer su contenido."
-        return policy
+        return await self._probe_unlinked(context, policy)
 
     # ---- Resumen ------------------------------------------------------------
     def cookie_summary(self, cookies: list | None) -> dict | None:
