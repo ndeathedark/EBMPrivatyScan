@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import get_db
-from .models.audit import AuditRecord, User
+from .models.audit import AuditRecord, User, UserSecurity
 
 SESSION_COOKIE = "ebm_session"
 CSRF_HEADER = "x-requested-with"
@@ -77,10 +77,11 @@ def new_verification_code() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
 
-def hash_verification_code(email: str, code: str) -> str:
-    """HMAC-SHA256 con SECRET_KEY: el código nunca se guarda en texto plano y,
-    al depender del correo, no sirve para verificar otro registro."""
-    message = f"{email}:{code}".encode("utf-8")
+def hash_verification_code(email: str, code: str, purpose: str = "register") -> str:
+    """HMAC-SHA256 con SECRET_KEY: el código nunca se guarda en texto plano y, al
+    depender del correo y del propósito, no sirve para otro registro ni para otra acción."""
+    prefix = "" if purpose == "register" else f"{purpose}:"
+    message = f"{prefix}{email}:{code}".encode("utf-8")
     return hmac.new(settings.secret_key.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
@@ -103,6 +104,7 @@ def create_session(response: Response, user: User) -> None:
             "iat": int(now.timestamp()),
             "exp": int((now + timedelta(minutes=settings.access_token_minutes)).timestamp()),
             "jti": secrets.token_hex(8),
+            "sv": user.security.session_version if user.security else 0,
         },
         settings.secret_key,
         algorithm=JWT_ALGORITHM,
@@ -129,12 +131,25 @@ def get_optional_user(request: Request, db: Session = Depends(get_db)) -> Option
     try:
         payload = jwt.decode(token, settings.secret_key, algorithms=[JWT_ALGORITHM], options={"require": ["exp", "sub"]})
         user_id = int(payload["sub"])
-    except (jwt.PyJWTError, ValueError, KeyError):
+        session_version = int(payload.get("sv", 0))
+    except (jwt.PyJWTError, ValueError, KeyError, TypeError):
         return None
     user = db.get(User, user_id)
     if user is None or not user.is_active:
         return None
+    current = user.security.session_version if user.security else 0
+    if session_version != current:
+        return None     # sesión emitida antes del último cambio de contraseña
     return user
+
+
+def revoke_sessions(db: Session, user: User) -> None:
+    """Invalida todas las sesiones abiertas de la cuenta (las cookies JWT no se pueden borrar a distancia)."""
+    if user.security is None:
+        user.security = UserSecurity(user_id=user.id, session_version=1)
+    else:
+        user.security.session_version += 1
+    db.flush()
 
 
 def require_user(user: Optional[User] = Depends(get_optional_user)) -> User:

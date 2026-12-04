@@ -511,24 +511,34 @@ async function openAuditDetail(auditId) {
 }
 
 // ------------------------------------------------------------------ Acceso
+const AUTH_MODES = {
+  login: { title: 'Ingresar', submit: 'Ingresar', switch: 'Crear una cuenta', help: 'Con una cuenta, tus análisis quedan en un historial privado.' },
+  register: { title: 'Crear cuenta', submit: 'Enviar código', switch: 'Ya tengo cuenta', help: 'Te enviaremos un código a tu correo para confirmar que es tuyo.' },
+  verify: { title: 'Confirma tu correo', submit: 'Verificar', switch: 'Cambiar correo', help: '' },
+  forgot: { title: 'Recuperar contraseña', submit: 'Enviar código', switch: 'Volver a ingresar', help: 'Escribe el correo de tu cuenta y te enviaremos un código de 6 dígitos para elegir una contraseña nueva.' },
+  reset: { title: 'Elige una contraseña nueva', submit: 'Cambiar contraseña', switch: 'Cambiar correo', help: '' },
+};
+
 function setAuthMode(mode) {
+  const cfg = AUTH_MODES[mode];
+  const codeStep = mode === 'verify' || mode === 'reset';
   state.authMode = mode;
-  const register = mode === 'register';
-  const verifying = mode === 'verify';
-  $('authTitle').textContent = verifying ? 'Confirma tu correo' : (register ? 'Crear cuenta' : 'Ingresar');
-  $('authSubmit').textContent = verifying ? 'Verificar' : (register ? 'Enviar código' : 'Ingresar');
-  $('authSwitch').textContent = verifying ? 'Cambiar correo' : (register ? 'Ya tengo cuenta' : 'Crear una cuenta');
-  $('authHelp').textContent = register
-    ? 'Te enviaremos un código a tu correo para confirmar que es tuyo.'
-    : 'Con una cuenta, tus análisis quedan en un historial privado.';
-  show($('authHelp'), !verifying);
-  show($('credentialsStep'), !verifying);
-  show($('verifyStep'), verifying);
-  $('authPassword').autocomplete = register ? 'new-password' : 'current-password';
-  show($('pwHelp'), register);
-  show($('privacyWrap'), register);
+  $('authTitle').textContent = cfg.title;
+  $('authSubmit').textContent = cfg.submit;
+  $('authSwitch').textContent = cfg.switch;
+  $('authHelp').textContent = cfg.help;
+  show($('authHelp'), Boolean(cfg.help));
+  show($('credentialsStep'), !codeStep);
+  show($('passwordWrap'), mode === 'login' || mode === 'register');
+  show($('forgotWrap'), mode === 'login');
+  show($('verifyStep'), mode === 'verify');
+  show($('resetStep'), mode === 'reset');
+  show($('resendRow'), codeStep);
+  $('authPassword').autocomplete = mode === 'register' ? 'new-password' : 'current-password';
+  show($('pwHelp'), mode === 'register');
+  show($('privacyWrap'), mode === 'register');
   message($('authError'), '');
-  if (!verifying) stopResendTimer();
+  if (!codeStep) stopResendTimer();
 }
 
 function openAuth(mode = 'login') {
@@ -559,14 +569,16 @@ function startResendTimer(seconds) {
   }, 1000);
 }
 
-function showVerifyStep(data) {
+function showCodeStep(mode, data) {
   state.pendingEmail = data.email;
-  $('verifyEmail').textContent = data.email;
-  $('verifyMinutes').textContent = String(data.expires_in_minutes);
-  $('verifyCode').value = '';
-  setAuthMode('verify');
+  const prefix = mode === 'verify' ? 'verify' : 'reset';
+  $(`${prefix}Email`).textContent = data.email;
+  $(`${prefix}Minutes`).textContent = String(data.expires_in_minutes);
+  $(`${prefix}Code`).value = '';
+  if (mode === 'reset') $('resetPassword').value = '';
+  setAuthMode(mode);
   startResendTimer(data.resend_after_seconds);
-  $('verifyCode').focus();
+  $(`${prefix}Code`).focus();
 }
 
 async function finishLogin(user) {
@@ -578,14 +590,19 @@ async function finishLogin(user) {
   await unlockCurrentAudit();
 }
 
-async function submitCredentials(register) {
+async function submitCredentials(mode) {
   const email = $('authEmail').value.trim();
   const password = $('authPassword').value;
+  if (mode === 'forgot') {
+    if (!email) { message($('authError'), 'Escribe el correo de tu cuenta.', 'error'); return; }
+    showCodeStep('reset', await api('/auth/password/forgot', { method: 'POST', body: { email } }));
+    return;
+  }
   if (!email || !password) { message($('authError'), 'Completa el correo y la contraseña.', 'error'); return; }
-  if (register && !$('acceptPrivacy').checked) { message($('authError'), 'Debes aceptar la política de privacidad.', 'error'); return; }
+  if (mode === 'register' && !$('acceptPrivacy').checked) { message($('authError'), 'Debes aceptar la política de privacidad.', 'error'); return; }
   try {
-    if (register) {
-      showVerifyStep(await api('/auth/register', { method: 'POST', body: { email, password, accept_privacy: true } }));
+    if (mode === 'register') {
+      showCodeStep('verify', await api('/auth/register', { method: 'POST', body: { email, password, accept_privacy: true } }));
     } else {
       await finishLogin(await api('/auth/login', { method: 'POST', body: { email, password } }));
     }
@@ -594,9 +611,19 @@ async function submitCredentials(register) {
   }
 }
 
+function readCode(inputId) {
+  const code = $(inputId).value.replace(/\D/g, '');
+  if (code.length !== 6) {
+    message($('authError'), 'Ingresa los 6 dígitos del código.', 'error');
+    $(inputId).focus();
+    return null;
+  }
+  return code;
+}
+
 async function submitCode() {
-  const code = $('verifyCode').value.replace(/\D/g, '');
-  if (code.length !== 6) { message($('authError'), 'Ingresa los 6 dígitos del código.', 'error'); $('verifyCode').focus(); return; }
+  const code = readCode('verifyCode');
+  if (!code) return;
   try {
     await finishLogin(await api('/auth/verify', { method: 'POST', body: { email: state.pendingEmail, code } }));
   } catch (err) {
@@ -609,12 +636,33 @@ async function submitCode() {
   }
 }
 
+async function submitReset() {
+  const code = readCode('resetCode');
+  if (!code) return;
+  const newPassword = $('resetPassword').value;
+  if (!newPassword) { message($('authError'), 'Escribe tu contraseña nueva.', 'error'); $('resetPassword').focus(); return; }
+  try {
+    await finishLogin(await api('/auth/password/reset', {
+      method: 'POST', body: { email: state.pendingEmail, code, new_password: newPassword },
+    }));
+  } catch (err) {
+    $('resetPassword').value = '';
+    // Código vencido o demasiados intentos: se vuelve a pedir el correo.
+    if (/solicita|venci/i.test(err.message)) {
+      setAuthMode('forgot');
+      $('authEmail').value = state.pendingEmail || '';
+    }
+    throw err;
+  }
+}
+
 async function onAuthSubmit(event) {
   event.preventDefault();
   $('authSubmit').disabled = true;
   try {
     if (state.authMode === 'verify') await submitCode();
-    else await submitCredentials(state.authMode === 'register');
+    else if (state.authMode === 'reset') await submitReset();
+    else await submitCredentials(state.authMode);
   } catch (err) {
     message($('authError'), err.message, 'error');
   } finally {
@@ -624,10 +672,15 @@ async function onAuthSubmit(event) {
 
 async function onResendCode() {
   if (!state.pendingEmail) return;
+  const resetting = state.authMode === 'reset';
   $('btnResendCode').disabled = true;
   try {
-    const data = await api('/auth/resend-code', { method: 'POST', body: { email: state.pendingEmail } });
-    message($('authError'), 'Te enviamos un código nuevo. El anterior ya no sirve.', 'ok');
+    const data = resetting
+      ? await api('/auth/password/forgot', { method: 'POST', body: { email: state.pendingEmail } })
+      : await api('/auth/resend-code', { method: 'POST', body: { email: state.pendingEmail } });
+    message($('authError'), resetting
+      ? 'Si el correo tiene una cuenta, te enviamos un código nuevo.'
+      : 'Te enviamos un código nuevo. El anterior ya no sirve.', 'ok');
     startResendTimer(data.resend_after_seconds);
   } catch (err) {
     message($('authError'), err.message, 'error');
@@ -636,13 +689,21 @@ async function onResendCode() {
 }
 
 function onAuthSwitch() {
-  if (state.authMode === 'verify') {
-    setAuthMode('register');
-    $('authEmail').value = state.pendingEmail || '';
-    $('authEmail').focus();
-    return;
-  }
-  setAuthMode(state.authMode === 'login' ? 'register' : 'login');
+  const back = { verify: 'register', reset: 'forgot', forgot: 'login', login: 'register', register: 'login' };
+  const next = back[state.authMode];
+  const keepEmail = state.authMode === 'verify' || state.authMode === 'reset';
+  setAuthMode(next);
+  if (keepEmail) $('authEmail').value = state.pendingEmail || '';
+  $('authEmail').focus();
+}
+
+function onForgot() {
+  setAuthMode('forgot');
+  $('authEmail').focus();
+}
+
+function onlyDigits(input) {
+  input.value = input.value.replace(/\D/g, '').slice(0, 6);
 }
 
 // Tras registrarse o iniciar sesión, el análisis hecho como invitado pasa a la cuenta
@@ -700,7 +761,9 @@ document.addEventListener('DOMContentLoaded', () => {
   $('authSwitch').addEventListener('click', onAuthSwitch);
   $('btnResendCode').addEventListener('click', () => { void onResendCode(); });
   $('authDialog').addEventListener('close', stopResendTimer);
-  $('verifyCode').addEventListener('input', () => { $('verifyCode').value = $('verifyCode').value.replace(/\D/g, '').slice(0, 6); });
+  $('verifyCode').addEventListener('input', () => onlyDigits($('verifyCode')));
+  $('resetCode').addEventListener('input', () => onlyDigits($('resetCode')));
+  $('btnForgot').addEventListener('click', onForgot);
   $('authCancel').addEventListener('click', () => { stopResendTimer(); $('authDialog').close(); });
   $('authForm').addEventListener('submit', (event) => { void onAuthSubmit(event); });
   void refreshSession();

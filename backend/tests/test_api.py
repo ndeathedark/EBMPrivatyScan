@@ -1,11 +1,11 @@
 from datetime import datetime, timedelta, timezone
 
 from app.database import SessionLocal
-from app.models.audit import AuditRecord, PendingRegistration, User
+from app.models.audit import AuditRecord, PasswordReset, PendingRegistration, User
 from app.security import hash_password
 from app.services.retention import purge_expired
 
-from .conftest import CSRF, SENT_CODES
+from .conftest import CHANGED_NOTICES, CSRF, RESET_CODES, SENT_CODES
 
 AUDIT = {"url": "https://ejemplo.cl", "authorized": True}
 STRONG = "ClaveSegura2026"
@@ -339,3 +339,100 @@ def test_without_smtp_in_development_code_goes_to_log(client, monkeypatch, caplo
     assert logged and "rosa@empresa.cl" not in logged[0]          # el correo se enmascara en el log
     code = logged[0].rsplit(" ", 1)[-1]
     assert verify(client, "rosa@empresa.cl", code).status_code == 201
+
+
+
+# ------------------------------------------------------- recuperación de contraseña
+NEW_PASSWORD = "OtraClave2027x"
+
+
+def reset_row(db, email):
+    return db.query(PasswordReset).join(User, User.id == PasswordReset.user_id).filter(User.email == email).one()
+
+
+def forgot(client, email):
+    return client.post("/api/v1/auth/password/forgot", json={"email": email}, headers=CSRF)
+
+
+def reset(client, email, code, new_password=NEW_PASSWORD):
+    return client.post("/api/v1/auth/password/reset",
+                       json={"email": email, "code": code, "new_password": new_password}, headers=CSRF)
+
+
+def login(client, email, password):
+    return client.post("/api/v1/auth/login", json={"email": email, "password": password}, headers=CSRF)
+
+
+def test_forgot_does_not_reveal_if_account_exists(client):
+    register(client, "tomas@empresa.cl")
+    client.post("/api/v1/auth/logout", headers=CSRF)
+    known, unknown = forgot(client, "tomas@empresa.cl"), forgot(client, "nadie@empresa.cl")
+    assert known.status_code == unknown.status_code == 202
+    assert known.json()["message"] == unknown.json()["message"]
+    assert "tomas@empresa.cl" in RESET_CODES and "nadie@empresa.cl" not in RESET_CODES
+
+
+def test_reset_password_with_code_changes_password_and_closes_other_sessions(client):
+    from fastapi.testclient import TestClient
+    from app import main
+
+    register(client, "ursula@empresa.cl")               # sesión abierta en el "otro dispositivo"
+    assert client.get("/api/v1/auth/me").json()["authenticated"] is True
+    with TestClient(main.app) as other:
+        assert forgot(other, "ursula@empresa.cl").status_code == 202
+        code = RESET_CODES["ursula@empresa.cl"][-1]
+        with SessionLocal() as db:
+            assert code not in reset_row(db, "ursula@empresa.cl").code_hash
+        r = reset(other, "ursula@empresa.cl", code)
+        assert r.status_code == 200 and r.json()["email"] == "ursula@empresa.cl"
+        assert other.get("/api/v1/auth/me").json()["authenticated"] is True      # ingresa con la nueva
+    assert client.get("/api/v1/auth/me").json() == {"authenticated": False}      # la sesión antigua se cerró
+    assert login(client, "ursula@empresa.cl", STRONG).status_code == 401
+    assert login(client, "ursula@empresa.cl", NEW_PASSWORD).status_code == 200
+    assert CHANGED_NOTICES == ["ursula@empresa.cl"]
+    assert reset(client, "ursula@empresa.cl", code, "OtraMas2028y").status_code == 400   # un solo uso
+
+
+def test_reset_code_attempts_expiry_and_password_rules(client):
+    register(client, "vale@empresa.cl")
+    forgot(client, "vale@empresa.cl")
+    code = RESET_CODES["vale@empresa.cl"][-1]
+    # Código correcto, pero contraseña débil o igual a la anterior: no gasta intentos.
+    assert reset(client, "vale@empresa.cl", code, "debil").status_code == 400
+    r = reset(client, "vale@empresa.cl", code, STRONG)
+    assert r.status_code == 400 and "distinta" in r.json()["detail"]
+    for remaining in (4, 3, 2, 1):
+        r = reset(client, "vale@empresa.cl", wrong_code(code))
+        assert f"Te quedan {remaining}" in r.json()["detail"]
+    assert "Superaste" in reset(client, "vale@empresa.cl", wrong_code(code)).json()["detail"]
+    assert reset(client, "vale@empresa.cl", code).status_code == 400
+    # Un código vencido tampoco sirve.
+    rate_limiter_reset()
+    forgot(client, "vale@empresa.cl")
+    code = RESET_CODES["vale@empresa.cl"][-1]
+    with SessionLocal() as db:
+        reset_row(db, "vale@empresa.cl").expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db.commit()
+    assert reset(client, "vale@empresa.cl", code).status_code == 400
+    assert login(client, "vale@empresa.cl", STRONG).status_code == 200      # la contraseña no cambió
+
+
+def test_forgot_resend_waits_and_keeps_previous_code(client):
+    register(client, "walter@empresa.cl")
+    forgot(client, "walter@empresa.cl")
+    forgot(client, "walter@empresa.cl")                 # dentro de la espera: no envía otro
+    assert len(RESET_CODES["walter@empresa.cl"]) == 1
+    with SessionLocal() as db:
+        reset_row(db, "walter@empresa.cl").last_sent_at = datetime.now(timezone.utc) - timedelta(minutes=2)
+        db.commit()
+    forgot(client, "walter@empresa.cl")
+    assert len(RESET_CODES["walter@empresa.cl"]) == 2
+    old, new = RESET_CODES["walter@empresa.cl"]
+    if old != new:
+        assert reset(client, "walter@empresa.cl", old).status_code == 400
+    assert reset(client, "walter@empresa.cl", new).status_code == 200
+
+
+def rate_limiter_reset():
+    from app.security import rate_limiter
+    rate_limiter.reset()
