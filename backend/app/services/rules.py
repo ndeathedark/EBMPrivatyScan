@@ -220,6 +220,7 @@ def _policy(dom: dict) -> dict:
         "enlace": policy.get("url"),
         "texto_enlace": policy.get("link_text"),
         "contenido_leido": policy.get("fetched"),
+        "enlazada_desde_la_pagina": policy.get("linked", bool(policy.get("url"))),
         "fecha_actualizacion": analysis.get("update_date_text"),
         "organizacion_identificada": analysis.get("organization"),
         "menciona_ley_21719": analysis.get("mentions_law_21719"),
@@ -231,8 +232,12 @@ def _policy(dom: dict) -> dict:
                   "correcto desde el punto de vista jurídico.")
     if not policy.get("url"):
         return _finding(cat, BRECHA, "alta",
-                        "No se encontró un enlace visible a una política de privacidad. Las personas deben poder "
-                        "conocer quién trata sus datos, para qué y cómo ejercer sus derechos.", evidence, limitation)
+                        "No se encontró una política de privacidad: ni un enlace en la página ni en las direcciones "
+                        "habituales del sitio. Las personas deben poder conocer quién trata sus datos, para qué y "
+                        "cómo ejercer sus derechos.", evidence,
+                        limitation + " Si la política existe en otra dirección, verifica que esté enlazada en el pie "
+                        "de página de todas las páginas.")
+    not_linked = not policy.get("linked", True)
     if not policy.get("fetched"):
         return _finding(cat, NO_CONCLUYENTE, "media",
                         "Se encontró un enlace a la política, pero no se pudo leer su contenido para revisarlo.",
@@ -246,6 +251,9 @@ def _policy(dom: dict) -> dict:
         gaps.append("menciona pocos derechos de las personas (acceso, rectificación, supresión, oposición, portabilidad)")
     if not analysis.get("has_contact_email"):
         gaps.append("no muestra un correo de contacto para consultas sobre datos")
+    if not_linked:
+        gaps.insert(0, "no se encontró un enlace a ella desde la página analizada (debe ser fácil de encontrar, "
+                       "por ejemplo, en el pie de página)")
     if gaps:
         return _finding(cat, ALERTA, "media",
                         "La política existe y se pudo leer, pero " + "; ".join(gaps) + ".", evidence, limitation)

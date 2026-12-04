@@ -137,20 +137,74 @@ WHATSAPP_JS = r"""
 
 POLICY_LINKS_JS = r"""
 () => {
-  const strong = /(pol[ií]tica[s]? de privacidad|aviso de privacidad|privacy policy|protecci[oó]n de datos|tratamiento de datos( personales)?|pol[ií]tica de datos)/i;
-  const hrefRe = /(privacy|privacidad|proteccion-de-datos|datos-personales|tratamiento-de-datos|politica-de-datos)/i;
-  const out = [];
+  // Puntaje por enlace: rel="privacy-policy" (WordPress) > texto claro > dirección clara > enlaces legales genéricos.
+  const strong = /(pol[ií]tica[s]?\s+de\s+privacidad|aviso\s+de\s+privacidad|privacy\s+policy|protecci[oó]n\s+de\s+(los\s+)?datos|tratamiento\s+de\s+(los\s+|sus\s+|tus\s+)?datos|pol[ií]tica\s+de\s+datos|datos\s+personales|^privacidad$|^privacy$)/i;
+  const weak = /(aviso\s+legal|t[eé]rminos|condiciones|legal|pol[ií]ticas$|cookies)/i;
+  const hrefStrong = /(privacy|privacidad|proteccion-de-datos|datos-personales|tratamiento-de-datos|politica-de-datos)/i;
+  const hrefWeak = /(aviso-legal|terminos|condiciones|legal|politicas|cookies)/i;
+  const seen = new Map();
   for (const a of document.querySelectorAll('a[href]')) {
-    const text = (a.innerText || a.getAttribute('aria-label') || '').trim();
-    const href = a.href;
+    const href = a.href.split('#')[0];
     if (!/^https?:/i.test(href)) continue;
-    const score = (strong.test(text) ? 2 : 0) + (hrefRe.test(href) ? 1 : 0);
-    if (score > 0) out.push({ text: text.slice(0, 120), href: href.slice(0, 2048), score });
+    // textContent también lee enlaces ocultos (menús plegados, banners cerrados).
+    const text = (a.innerText || a.textContent || a.getAttribute('aria-label') || a.title || '').replace(/\s+/g, ' ').trim();
+    let score = 0;
+    if ((a.getAttribute('rel') || '').toLowerCase().split(/\s+/).includes('privacy-policy')) score += 4;
+    if (strong.test(text)) score += 3; else if (weak.test(text)) score += 1;
+    if (hrefStrong.test(href)) score += 2; else if (hrefWeak.test(href)) score += 0.5;
+    if (score > 0 && (!seen.has(href) || seen.get(href).score < score)) {
+      seen.set(href, { text: text.slice(0, 120), href: href.slice(0, 2048), score });
+    }
   }
-  out.sort((a, b) => b.score - a.score);
-  return out.slice(0, 5);
+  return [...seen.values()].sort((a, b) => b.score - a.score).slice(0, 8);
 }
 """
+
+# Si la página no enlaza la política, se buscan rutas habituales y los sitemaps de
+# WordPress/Yoast en el MISMO sitio. Las solicitudes salen desde la página, por lo que
+# pasan por el mismo filtro anti-SSRF que el resto de la navegación.
+POLICY_PROBE_JS = r"""
+async (paths) => {
+  const looks = (t) => (t.match(/privacidad|datos personales|protecci.n de datos|privacy/gi) || []).length >= 2;
+  const get = async (url, ms) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    try {
+      const r = await fetch(url, { credentials: 'omit', redirect: 'follow', signal: ctrl.signal });
+      if (!r.ok) return null;
+      const type = r.headers.get('content-type') || '';
+      if (!/html|xml|text/i.test(type)) return null;
+      return { url: r.url, text: (await r.text()).slice(0, 400000) };
+    } catch (_) { return null; } finally { clearTimeout(timer); }
+  };
+  const sameSite = (u) => { try { return new URL(u, location.href).origin === location.origin; } catch (_) { return false; } };
+  // 1) Sitemaps: buscan una página cuyo enlace mencione privacidad.
+  const maps = await Promise.all(['/wp-sitemap-pages-1.xml', '/page-sitemap.xml', '/sitemap.xml'].map(p => get(p, 5000)));
+  const fromMaps = [];
+  for (const m of maps) {
+    if (!m) continue;
+    for (const hit of m.text.matchAll(/<loc>\s*([^<\s]{1,2048})\s*<\/loc>/gi)) {
+      if (/privac|datos-personales|proteccion-de-datos/i.test(hit[1]) && sameSite(hit[1])) fromMaps.push(hit[1]);
+    }
+  }
+  // 2) Rutas habituales en español e inglés.
+  const candidates = [...new Set([...fromMaps.slice(0, 3), ...paths])];
+  const pages = await Promise.all(candidates.map(p => get(p, 6000)));
+  for (const page of pages) {
+    if (page && sameSite(page.url) && looks(page.text)) return page.url.split('#')[0];
+  }
+  return null;
+}
+"""
+POLICY_PATHS = ["/politica-de-privacidad/", "/politicas-de-privacidad/", "/privacidad/", "/politica-privacidad/",
+                "/privacy-policy/", "/aviso-de-privacidad/", "/proteccion-de-datos/"]
+POLICY_WORDS_RE = re.compile(r"privacidad|datos personales|protecci.n de datos|privacy",
+                             re.IGNORECASE)
+
+
+def looks_like_privacy_policy(text: str) -> bool:
+    """Evita aceptar como política una página legal genérica sin contenido de privacidad."""
+    return len(POLICY_WORDS_RE.findall(text[:200000])) >= 2
 
 MONTHS = "enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre"
 DATE_RE = re.compile(
@@ -211,6 +265,13 @@ async def _safe_eval(page, script: str, default):
                 except PlaywrightError:
                     pass
     return default
+
+
+async def _safe_eval_args(page, script: str, arg, default):
+    try:
+        return await page.evaluate(script, arg)
+    except PlaywrightError:
+        return default
 
 
 def _is_main_frame(request) -> bool:
@@ -375,24 +436,44 @@ class _Inspection:
         self.phase = "post"
         return interaction, cookies_after
 
-    async def read_policy(self, context, policy_links: list) -> dict:
-        """Abre el enlace de política más probable y extrae solo datos explícitos (RF07)."""
-        policy = {"url": None, "link_text": None, "fetched": False, "error": None, "analysis": None}
-        if not policy_links:
-            return policy
-        best = policy_links[0]
-        policy["url"], policy["link_text"] = best["href"], best["text"]
-        self.phase = "policy"
-        policy_page = await context.new_page()
+    async def _read_text(self, context, url: str) -> str | None:
+        page = await context.new_page()
         try:
-            await policy_page.goto(best["href"], timeout=POLICY_TIMEOUT_MS, wait_until="domcontentloaded")
-            text = await policy_page.evaluate("() => (document.body ? document.body.innerText : '').slice(0, 200000)")
-            policy["fetched"] = True
-            policy["analysis"] = analyse_policy_text(text)
+            await page.goto(url, timeout=POLICY_TIMEOUT_MS, wait_until="domcontentloaded")
+            return await page.evaluate("() => (document.body ? document.body.innerText : '').slice(0, 200000)")
         except PlaywrightError:
-            policy["error"] = "No se pudo abrir la página de la política para leer su contenido."
+            return None
         finally:
-            await policy_page.close()
+            await page.close()
+
+    async def read_policy(self, context, policy_links: list) -> dict:
+        """Busca la política (enlace en la página o, si no hay, rutas habituales del sitio)
+        y extrae solo datos explícitos de su contenido (RF07)."""
+        policy = {"url": None, "link_text": None, "linked": False, "fetched": False, "error": None, "analysis": None}
+        self.phase = "policy"
+        unreadable = None
+        # Se prueban hasta 3 enlaces: el primero cuyo contenido trate de privacidad.
+        for link in policy_links[:3]:
+            text = await self._read_text(context, link["href"])
+            if text is None:
+                unreadable = unreadable or link
+                continue
+            if link["score"] >= 3 or looks_like_privacy_policy(text):
+                policy.update(url=link["href"], link_text=link["text"], linked=True, fetched=True,
+                              analysis=analyse_policy_text(text))
+                return policy
+        if unreadable is not None and unreadable["score"] >= 2:
+            policy.update(url=unreadable["href"], link_text=unreadable["text"], linked=True,
+                          error="No se pudo abrir la página de la política para leer su contenido.")
+            return policy
+        # Sin enlace útil: ¿existe la política aunque la página no la enlace?
+        found = await _safe_eval_args(self.page, POLICY_PROBE_JS, POLICY_PATHS, None)
+        if found:
+            text = await self._read_text(context, found)
+            policy.update(url=found[:2048], linked=False, fetched=text is not None,
+                          analysis=analyse_policy_text(text) if text else None)
+            if text is None:
+                policy["error"] = "No se pudo abrir la página de la política para leer su contenido."
         return policy
 
     # ---- Resumen ------------------------------------------------------------
@@ -442,10 +523,14 @@ class _Inspection:
         final_url = self.page.url
         cookies_before = await context.cookies()
         banner = await _safe_eval(self.page, BANNER_JS, dict(EMPTY_BANNER))
-        interaction, cookies_after = await self.reject_cookies(context, banner)
+        # Se lee el contenido ANTES de pulsar "Rechazar": algunos banners (p. ej., CookieAdmin)
+        # recargan la página al rechazar y la lectura posterior quedaría vacía.
         forms = await _safe_eval(self.page, FORMS_JS, [])
         whatsapp = await _safe_eval(self.page, WHATSAPP_JS, {"count": 0, "has_visible_notice": False})
         policy_links = await _safe_eval(self.page, POLICY_LINKS_JS, [])
+        interaction, cookies_after = await self.reject_cookies(context, banner)
+        if not policy_links:
+            policy_links = await _safe_eval(self.page, POLICY_LINKS_JS, [])
         policy = await self.read_policy(context, policy_links)
 
         return {

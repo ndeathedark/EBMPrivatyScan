@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light dark">
   <title>EBMPrivatyScan: diagnóstico de privacidad web</title>
-  <link rel="stylesheet" href="styles.css?v=2.8">
-  <script src="app.js?v=2.8" defer></script>
+  <link rel="stylesheet" href="styles.css?v=2.9">
+  <script src="app.js?v=2.9" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Saltar al contenido</a>
@@ -54,12 +54,22 @@
       </form>
 
       <output id="loading" class="loading" aria-live="polite" hidden>
-        <span class="spinner" aria-hidden="true"></span>
-        <span class="loading-text">
-          <strong>Analizando el sitio…</strong>
-          <span class="help">Abrimos la página en un navegador aislado, observamos qué carga antes y después de rechazar
-            las cookies y leemos su política de privacidad. Suele tardar entre 10 y 30 segundos.</span>
-        </span>
+        <div class="scan-visual" aria-hidden="true">
+          <div class="scan-window">
+            <span class="scan-dots"><i></i><i></i><i></i></span>
+            <span class="scan-row w80"></span><span class="scan-row w60"></span><span class="scan-row w90"></span>
+            <span class="scan-row w40"></span><span class="scan-row w70"></span>
+            <span class="scan-line"></span>
+          </div>
+        </div>
+        <div class="loading-body">
+          <p class="loading-title"><strong>Analizando <span id="loadingHost">el sitio</span></strong>
+            <span class="loading-elapsed" id="loadingElapsed">0 s</span></p>
+          <div class="progress" id="progressBar" role="progressbar" aria-label="Avance del análisis"
+               aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="progressFill"></span></div>
+          <ol class="steps" id="loadingSteps"></ol>
+          <p class="help">Suele tardar entre 10 y 30 segundos. No se envía nada al sitio ni se modifica.</p>
+        </div>
       </output>
 
       <article id="results" class="results" hidden aria-labelledby="resTitle">
@@ -69,18 +79,27 @@
             <p class="help" id="resMeta"></p>
           </div>
           <div class="gauge" id="gauge">
-            <p class="gauge-value"><span id="resRisk">0</span><small>%</small></p>
-            <p class="gauge-caption">indicador orientativo de riesgo</p>
+            <p class="gauge-value"><span id="resScore">0</span><small>%</small></p>
+            <p class="gauge-caption">nivel de seguridad <span class="gauge-hint">(más alto, más seguro)</span></p>
             <div class="scale" aria-hidden="true">
               <span class="scale-marker" id="scaleMarker"></span>
             </div>
           </div>
         </header>
 
+        <section class="verdict" id="verdict" hidden aria-labelledby="verdictTitle">
+          <span class="verdict-icon" id="verdictIcon" aria-hidden="true"></span>
+          <div>
+            <h3 id="verdictTitle"></h3>
+            <p id="verdictText"></p>
+            <p class="verdict-counts" id="verdictCounts"></p>
+          </div>
+        </section>
+
         <section class="locked" id="lockedPanel" hidden aria-labelledby="lockedTitle">
           <h3 id="lockedTitle">Crea una cuenta para ver el detalle</h3>
           <p>
-            El porcentaje muestra el nivel general de riesgo del sitio. Con una cuenta gratuita verás qué se
+            El porcentaje muestra el nivel general de seguridad del sitio. Con una cuenta gratuita verás qué se
             encontró en cada punto revisado, la evidencia y podrás descargar o enviar el informe PDF.
           </p>
           <div class="actions">
@@ -109,6 +128,38 @@
           <p class="help">Usamos el correo solo para este envío y no lo guardamos.</p>
         </form>
         <output id="actionMsg" class="notice" aria-live="polite" hidden></output>
+
+        <section class="contact-ask" id="contactAsk" hidden aria-labelledby="contactTitle">
+          <h3 id="contactTitle">¿Quieres que nuestro equipo te contacte para ayudarte a mejorar tu sitio?</h3>
+          <p class="help">Te contactaremos solo para conversar sobre los resultados de este análisis.</p>
+          <div class="actions" id="contactButtons">
+            <button type="button" class="btn btn-primary" id="btnContactYes">Sí, quiero que me contacten</button>
+            <button type="button" class="btn" id="btnContactNo">No, gracias</button>
+          </div>
+          <form id="contactForm" class="contact-form" hidden novalidate>
+            <div class="grid-2" id="contactGuestFields">
+              <div><label for="contactName" class="field-label">Nombre y apellido</label>
+                <input type="text" id="contactName" autocomplete="name" maxlength="120"></div>
+              <div><label for="contactEmail" class="field-label">Correo</label>
+                <input type="email" id="contactEmail" autocomplete="email" maxlength="254"></div>
+              <div><label for="contactPhone" class="field-label">Celular <span class="optional">(opcional)</span></label>
+                <input type="tel" id="contactPhone" autocomplete="tel" inputmode="tel" maxlength="20" placeholder="+56 9 1234 5678"></div>
+              <div><label for="contactCompany" class="field-label">Empresa <span class="optional">(opcional)</span></label>
+                <input type="text" id="contactCompany" autocomplete="organization" maxlength="120"></div>
+            </div>
+            <p class="help" id="contactAccountInfo" hidden></p>
+            <label class="check">
+              <input type="checkbox" id="contactConsent">
+              <span>Autorizo que usen estos datos solo para contactarme sobre este análisis. Puedo pedir que los
+                eliminen cuando quiera.</span>
+            </label>
+            <div class="actions">
+              <button type="submit" class="btn btn-primary" id="btnContactSend">Enviar solicitud</button>
+              <button type="button" class="btn" id="btnContactCancel">Cancelar</button>
+            </div>
+          </form>
+          <p class="notice" id="contactMsg" role="status" hidden></p>
+        </section>
 
         <p class="disclaimer">
           Diagnóstico automatizado y preliminar de la evidencia visible desde un navegador. No es una certificación de
@@ -142,10 +193,15 @@
       </div>
       <div class="table-wrap">
         <table class="history">
-          <thead><tr><th scope="col">Sitio</th><th scope="col">Riesgo</th><th scope="col">Fecha</th><th scope="col"><span class="sr-only">Acciones</span></th></tr></thead>
+          <thead><tr><th scope="col">Sitio</th><th scope="col">Seguridad</th><th scope="col">Fecha</th><th scope="col"><span class="sr-only">Acciones</span></th></tr></thead>
           <tbody id="historyBody"></tbody>
         </table>
       </div>
+
+      <section class="account-card" aria-labelledby="accountTitle">
+        <h2 id="accountTitle">Tus datos</h2>
+        <dl class="account-data" id="accountData"></dl>
+      </section>
 
       <details class="danger-zone">
         <summary>Eliminar mi cuenta</summary>
@@ -165,7 +221,7 @@
       <div class="section-head">
         <div>
           <h1 id="adminTitle">Administración</h1>
-          <p class="help">Usuarios registrados, páginas analizadas e historial completo de la plataforma. Las contraseñas nunca se muestran.</p>
+          <p class="help">Usuarios registrados, páginas analizadas, historial completo y solicitudes de contacto. Las contraseñas nunca se muestran.</p>
         </div>
         <button type="button" class="btn" id="btnAdminRefresh">Actualizar</button>
       </div>
@@ -175,16 +231,18 @@
         <div><dt>Análisis</dt><dd id="statAudits">–</dd></div>
         <div><dt>De invitados</dt><dd id="statGuests">–</dd></div>
         <div><dt>Cuentas</dt><dd id="statUsers">–</dd></div>
+        <div class="stat-alert"><dt>Contactos pendientes</dt><dd id="statContacts">–</dd></div>
       </dl>
 
       <form id="adminSearch" class="admin-tools" novalidate>
-        <label for="adminQuery" class="sr-only">Buscar por dirección o correo</label>
-        <input type="search" id="adminQuery" maxlength="200" placeholder="Buscar por dirección o correo">
+        <label for="adminQuery" class="sr-only">Buscar por dirección, correo, nombre, RUT o empresa</label>
+        <input type="search" id="adminQuery" maxlength="200" placeholder="Buscar por dirección, correo, nombre, RUT o empresa">
         <fieldset class="segmented">
           <legend class="sr-only">Vista</legend>
           <label><input type="radio" name="adminMode" value="audits" checked> <span>Historial completo</span></label>
           <label><input type="radio" name="adminMode" value="users"> <span>Usuarios</span></label>
           <label><input type="radio" name="adminMode" value="sites"> <span>Por sitio</span></label>
+          <label><input type="radio" name="adminMode" value="contacts"> <span>Contactos</span></label>
         </fieldset>
         <button type="submit" class="btn btn-primary">Buscar</button>
       </form>
@@ -197,7 +255,7 @@
       <div class="table-wrap">
         <table class="history admin-table">
           <thead id="adminHead">
-            <tr><th scope="col">Dirección analizada</th><th scope="col">Riesgo</th><th scope="col">Fecha</th><th scope="col">Usuario</th><th scope="col">Acciones</th></tr>
+            <tr><th scope="col">Dirección analizada</th><th scope="col">Seguridad</th><th scope="col">Fecha</th><th scope="col">Usuario</th><th scope="col">Acciones</th></tr>
           </thead>
           <tbody id="adminBody"></tbody>
         </table>
@@ -221,6 +279,19 @@
           <p class="forgot-row" id="forgotWrap">
             <button type="button" class="btn btn-link" id="btnForgot">¿Olvidaste tu contraseña?</button>
           </p>
+        </div>
+        <div id="profileFields" hidden>
+          <label for="regName" class="field-label">Nombre y apellido</label>
+          <input type="text" id="regName" autocomplete="name" maxlength="120">
+          <div class="grid-2">
+            <div><label for="regRut" class="field-label">RUT</label>
+              <input type="text" id="regRut" autocomplete="off" maxlength="12" placeholder="12.345.678-5" aria-describedby="rutHelp"></div>
+            <div><label for="regPhone" class="field-label">Celular</label>
+              <input type="tel" id="regPhone" autocomplete="tel" inputmode="tel" maxlength="20" placeholder="+56 9 1234 5678"></div>
+          </div>
+          <p class="help" id="rutHelp">Validamos el RUT con su dígito verificador.</p>
+          <label for="regCompany" class="field-label">Empresa <span class="optional">(opcional)</span></label>
+          <input type="text" id="regCompany" autocomplete="organization" maxlength="120">
         </div>
         <label class="check" id="privacyWrap" hidden>
           <input type="checkbox" id="acceptPrivacy">

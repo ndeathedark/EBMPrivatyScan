@@ -9,6 +9,7 @@ from .conftest import CHANGED_NOTICES, CSRF, RESET_CODES, SENT_CODES
 
 AUDIT = {"url": "https://ejemplo.cl", "authorized": True}
 STRONG = "ClaveSegura2026"
+PROFILE = {"full_name": "Ana Pérez Soto", "rut": "12.345.678-5", "phone": "+56 9 8765 4321", "company": "Clima Sur SpA"}
 
 
 def guest_audit(client):
@@ -18,7 +19,7 @@ def guest_audit(client):
 
 
 def start_registration(client, email):
-    r = client.post("/api/v1/auth/register", json={"email": email, "password": STRONG, "accept_privacy": True},
+    r = client.post("/api/v1/auth/register", json={"email": email, "password": STRONG, "accept_privacy": True, **PROFILE},
                     headers=CSRF)
     assert r.status_code == 202, r.text
     return SENT_CODES[email][-1]
@@ -114,7 +115,7 @@ def test_security_headers(client):
 
 
 def test_weak_password_and_missing_consent(client):
-    r = client.post("/api/v1/auth/register", json={"email": "a@b.cl", "password": "123", "accept_privacy": True}, headers=CSRF)
+    r = client.post("/api/v1/auth/register", json={"email": "a@b.cl", "password": "123", "accept_privacy": True, **PROFILE}, headers=CSRF)
     assert r.status_code == 400
     r = client.post("/api/v1/auth/register", json={"email": "a@b.cl", "password": STRONG}, headers=CSRF)
     assert r.status_code == 400
@@ -250,7 +251,7 @@ def test_account_is_created_only_after_email_code(client):
     # El código no sirve dos veces y el correo ya no se puede volver a registrar.
     assert verify(client, "kari@empresa.cl", code).status_code == 400
     r = client.post("/api/v1/auth/register", json={"email": "kari@empresa.cl", "password": STRONG,
-                                                    "accept_privacy": True}, headers=CSRF)
+                                                    "accept_privacy": True, **PROFILE}, headers=CSRF)
     assert r.status_code == 400
 
 
@@ -310,7 +311,7 @@ def test_failed_delivery_does_not_leave_pending_registration(client, monkeypatch
 
     monkeypatch.setattr(auth_router, "send_verification_email", broken)
     r = client.post("/api/v1/auth/register", json={"email": "pia@empresa.cl", "password": STRONG,
-                                                    "accept_privacy": True}, headers=CSRF)
+                                                    "accept_privacy": True, **PROFILE}, headers=CSRF)
     assert r.status_code == 502
     with SessionLocal() as db:
         assert db.query(PendingRegistration).filter_by(email="pia@empresa.cl").first() is None
@@ -333,7 +334,7 @@ def test_without_smtp_in_development_code_goes_to_log(client, monkeypatch, caplo
     monkeypatch.setattr(auth_router, "send_verification_email", send_verification_email)  # SMTP sin configurar
     with caplog.at_level("WARNING", logger="ebm.auth"):
         r = client.post("/api/v1/auth/register", json={"email": "rosa@empresa.cl", "password": STRONG,
-                                                        "accept_privacy": True}, headers=CSRF)
+                                                        "accept_privacy": True, **PROFILE}, headers=CSRF)
     assert r.status_code == 202
     logged = [m for m in caplog.messages if "Código de verificación" in m]
     assert logged and "rosa@empresa.cl" not in logged[0]          # el correo se enmascara en el log
@@ -436,3 +437,92 @@ def test_forgot_resend_waits_and_keeps_previous_code(client):
 def rate_limiter_reset():
     from app.security import rate_limiter
     rate_limiter.reset()
+
+
+
+# ------------------------------------------------------- datos de la cuenta (RUT, celular)
+def test_registration_validates_rut_phone_and_name(client):
+    base = {"email": "xavi@empresa.cl", "password": STRONG, "accept_privacy": True}
+    cases = [
+        (dict(PROFILE, rut="12.345.678-9"), "dígito verificador"),
+        (dict(PROFILE, rut="abc"), "formato"),
+        (dict(PROFILE, phone="22345678"), "celular"),
+        (dict(PROFILE, phone="+56 2 2345 6789"), "celular"),
+        (dict(PROFILE, full_name="Ana"), "nombre y apellido"),
+        (dict(PROFILE, full_name="<script>x</script> a"), "nombre y apellido"),
+    ]
+    for profile, expected in cases:
+        r = client.post("/api/v1/auth/register", json={**base, **profile}, headers=CSRF)
+        assert r.status_code == 400 and expected in r.json()["detail"], (profile, r.text)
+    assert "xavi@empresa.cl" not in SENT_CODES          # con datos inválidos no se envía el código
+
+
+def test_profile_is_normalized_and_visible_to_owner_and_admin(client):
+    profile = {"full_name": "  Yolanda   Díaz ", "rut": "5126663-3", "phone": "912345678", "company": ""}
+    r = client.post("/api/v1/auth/register", json={"email": "yoli@empresa.cl", "password": STRONG,
+                                                    "accept_privacy": True, **profile}, headers=CSRF)
+    assert r.status_code == 202
+    me = verify(client, "yoli@empresa.cl", SENT_CODES["yoli@empresa.cl"][-1]).json()
+    assert (me["full_name"], me["rut"], me["phone"], me["company"]) == ("Yolanda Díaz", "5126663-3", "+56912345678", None)
+    client.post("/api/v1/auth/logout", headers=CSRF)
+    with SessionLocal() as db:
+        db.add(User(email="admin3@admi.cl", password_hash=hash_password(STRONG), role="admin"))
+        db.commit()
+    login(client, "admin3@admi.cl", STRONG)
+    users = client.get("/api/v1/admin/users", params={"q": "5126663"}).json()["items"]
+    assert users and users[0]["rut"] == "5126663-3" and users[0]["phone"] == "+56912345678"
+    assert "password_hash" not in users[0]
+
+
+# ------------------------------------------------------- nivel de seguridad (porcentaje invertido)
+def test_security_score_is_inverse_of_risk_and_guest_gets_summary(client):
+    data = guest_audit(client)
+    assert data["security_score"] == 100 - data["risk_percentage"]
+    assert data["details_locked"] and "findings" not in data
+    assert data["summary"]["brechas"] >= 1 and data["summary"]["total"] >= data["summary"]["brechas"]
+
+
+# ------------------------------------------------------- solicitud de contacto (SÍ/NO)
+def contact(client, audit, token=None, **body):
+    headers = dict(CSRF, **({"X-Audit-Token": token} if token else {}))
+    return client.post(f"/api/v1/audit/{audit}/contact", json=body, headers=headers)
+
+
+def test_contact_answer_no_saves_nothing_and_yes_requires_consent(client):
+    from app.models.audit import ContactRequest
+    data = guest_audit(client)
+    assert contact(client, data["id"], data["access_token"], wants_contact=False).json()["saved"] is False
+    r = contact(client, data["id"], data["access_token"], wants_contact=True, full_name="Zoe Ruiz",
+                email="zoe@tienda.cl")
+    assert r.status_code == 400 and "autorices" in r.json()["detail"]
+    with SessionLocal() as db:
+        assert db.query(ContactRequest).filter_by(audit_id=data["id"]).count() == 0
+    # Sin el token del análisis no se puede responder por otra persona.
+    assert contact(client, data["id"], None, wants_contact=True, consent=True, full_name="Zoe Ruiz",
+                   email="zoe@tienda.cl").status_code == 404
+
+
+def test_contact_yes_is_saved_and_admin_can_manage_it(client):
+    data = guest_audit(client)
+    r = contact(client, data["id"], data["access_token"], wants_contact=True, consent=True,
+                full_name="Zoe Ruiz", email="ZOE@tienda.cl", phone="9 1111 2222", company="Tienda Z")
+    assert r.status_code == 200 and r.json()["saved"] is True
+    register(client, "andres@empresa.cl")                      # con cuenta: usa los datos de la cuenta
+    mine = guest_audit(client)
+    assert contact(client, mine["id"], wants_contact=True, consent=True).json()["saved"] is True
+    # Un usuario común no puede ver las solicitudes.
+    assert client.get("/api/v1/admin/contacts").status_code == 403
+    client.post("/api/v1/auth/logout", headers=CSRF)
+    with SessionLocal() as db:
+        db.add(User(email="admin4@admi.cl", password_hash=hash_password(STRONG), role="admin"))
+        db.commit()
+    login(client, "admin4@admi.cl", STRONG)
+    items = {c["email"]: c for c in client.get("/api/v1/admin/contacts").json()["items"]}
+    guest, account = items["zoe@tienda.cl"], items["andres@empresa.cl"]
+    assert guest["phone"] == "+56911112222" and guest["has_account"] is False
+    assert guest["security_score"] == data["security_score"]
+    assert account["full_name"] == PROFILE["full_name"] and account["phone"] == "+56987654321"
+    assert client.get("/api/v1/admin/stats").json()["pending_contacts"] >= 2
+    r = client.patch(f"/api/v1/admin/contacts/{guest['id']}", json={"status": "contactado"}, headers=CSRF)
+    assert r.status_code == 200 and r.json()["status"] == "contactado"
+    assert client.delete(f"/api/v1/admin/contacts/{guest['id']}", headers=CSRF).status_code == 200

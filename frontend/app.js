@@ -50,9 +50,21 @@ function formatDate(value) {
     return new Date(value).toLocaleString('es-CL', { timeZone: 'America/Santiago', dateStyle: 'medium', timeStyle: 'short' });
   } catch (_) { return String(value); }
 }
-function riskColor(risk) {
-  if (risk > 50) return 'var(--gap)';
-  if (risk > 20) return 'var(--warn)';
+// Nivel de seguridad = 100 - riesgo: más alto, más seguro.
+function scoreOf(item) {
+  if (Number.isFinite(item?.security_score)) return item.security_score;
+  return 100 - (Number(item?.risk_percentage) || 0);
+}
+
+function scoreLevel(score) {
+  if (score < 50) return 'high';      // riesgo alto
+  if (score < 80) return 'medium';
+  return 'low';
+}
+
+function securityColor(score) {
+  if (score < 50) return 'var(--gap)';
+  if (score < 80) return 'var(--warn)';
   return 'var(--ok)';
 }
 
@@ -101,6 +113,69 @@ function normaliseUrl(value) {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
+const prefersReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Pasos que se muestran mientras el servidor trabaja. Los tiempos son aproximados:
+// el servidor no informa su avance, por eso la barra se acerca al 95 % y espera la respuesta.
+const LOADING_STEPS = [
+  [0, 'Verificando que el sitio sea público'],
+  [2, 'Comprobando el certificado HTTPS'],
+  [4, 'Abriendo el sitio en un navegador aislado'],
+  [9, 'Buscando el aviso de cookies'],
+  [13, 'Detectando rastreadores antes y después de rechazar'],
+  [18, 'Revisando formularios y el canal de WhatsApp'],
+  [22, 'Leyendo la política de privacidad'],
+];
+const loadingState = { timer: null, start: 0 };
+
+function renderSteps(elapsed, done = false) {
+  const items = LOADING_STEPS.map(([at, label], i) => {
+    const next = LOADING_STEPS[i + 1]?.[0] ?? Infinity;
+    const li = document.createElement('li');
+    let stateName = 'pending';
+    if (done || elapsed >= next) stateName = 'done';
+    else if (elapsed >= at) stateName = 'active';
+    li.className = `step step-${stateName}`;
+    li.textContent = label;
+    return li;
+  });
+  $('loadingSteps').replaceChildren(...items);
+}
+
+function setProgress(pct) {
+  $('progressFill').style.width = `${pct}%`;
+  $('progressBar').setAttribute('aria-valuenow', String(Math.round(pct)));
+}
+
+function startLoading(url) {
+  let host = url;
+  try { host = new URL(url).hostname; } catch (_) { /* se muestra tal cual */ }
+  $('loadingHost').textContent = host;
+  loadingState.start = performance.now();
+  let lastStep = -1;
+  const tick = () => {
+    const elapsed = (performance.now() - loadingState.start) / 1000;
+    $('loadingElapsed').textContent = `${Math.floor(elapsed)} s`;
+    setProgress(95 * (1 - Math.exp(-elapsed / 12)));
+    const step = LOADING_STEPS.filter(([at]) => elapsed >= at).length;
+    if (step !== lastStep) { renderSteps(elapsed); lastStep = step; }
+  };
+  tick();
+  loadingState.timer = setInterval(tick, 250);
+  show($('loading'));
+}
+
+async function stopLoading(success) {
+  clearInterval(loadingState.timer);
+  if (success) {
+    renderSteps(Infinity, true);
+    setProgress(100);
+    if (!prefersReducedMotion()) await new Promise((resolve) => setTimeout(resolve, 450));
+  }
+  show($('loading'), false);
+  setProgress(0);
+}
+
 async function runAudit(event) {
   event.preventDefault();
   const errorBox = $('formError');
@@ -110,18 +185,18 @@ async function runAudit(event) {
   if (!$('authorized').checked) { message(errorBox, 'Marca la declaración de autorización para continuar.', 'error'); $('authorized').focus(); return; }
 
   $('btnAudit').disabled = true;
-  show($('loading'));
   show($('results'), false);
+  startLoading(url);
+  let data = null;
   try {
-    const data = await api('/audit/quick', { method: 'POST', body: { url, authorized: true } });
+    data = await api('/audit/quick', { method: 'POST', body: { url, authorized: true } });
     if (data.access_token) state.tokens.set(data.id, data.access_token);
-    renderResult(data);
   } catch (err) {
     message(errorBox, 'No se pudo completar el análisis: ' + err.message, 'error');
-  } finally {
-    show($('loading'), false);
-    $('btnAudit').disabled = false;
   }
+  await stopLoading(Boolean(data));
+  $('btnAudit').disabled = false;
+  if (data) renderResult(data);
 }
 
 function formatEvidenceValue(value) {
@@ -178,11 +253,75 @@ function buildFinding(f) {
   return li;
 }
 
-function renderGauge(risk) {
-  $('resRisk').textContent = String(risk);
-  $('gauge').style.setProperty('--risk-color', riskColor(risk));
+function renderGauge(score) {
+  const target = Math.min(100, Math.max(0, score));
+  const gauge = $('gauge');
+  gauge.style.setProperty('--risk-color', securityColor(target));
+  gauge.dataset.level = scoreLevel(target);
   $('scaleMarker').style.left = '0%';
-  requestAnimationFrame(() => { $('scaleMarker').style.left = `${Math.min(100, Math.max(0, risk))}%`; });
+  requestAnimationFrame(() => { $('scaleMarker').style.left = `${target}%`; });
+  if (prefersReducedMotion()) { $('resScore').textContent = String(target); return; }
+  // Cuenta animada desde 0 hasta el valor final (≈1 s, desacelerando al final).
+  const start = performance.now();
+  const duration = 1100;
+  const frame = (now) => {
+    const t = Math.min(1, (now - start) / duration);
+    $('resScore').textContent = String(Math.round(target * (1 - Math.pow(1 - t, 3))));
+    if (t < 1) requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+
+function countsOf(data) {
+  if (data.summary) return data.summary;
+  const statuses = (data.findings || []).map((f) => f.status);
+  return { brechas: statuses.filter((s) => s === 'BRECHA').length, alertas: statuses.filter((s) => s === 'ALERTA').length };
+}
+
+function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
+
+const VERDICTS = {
+  high: {
+    icon: '!',
+    title: 'Riesgo alto: tu sitio podría estar exponiendo datos de tus clientes',
+    text: 'La Ley N° 21.719 está vigente desde el 1 de diciembre de 2026 y contempla multas de hasta 20.000 UTM '
+      + 'para las infracciones gravísimas. Los puntos marcados como «Posible brecha» deberían corregirse cuanto antes.',
+  },
+  medium: {
+    icon: '!',
+    title: 'Riesgo medio: hay puntos que conviene corregir pronto',
+    text: 'Desde el 1 de diciembre de 2026 la Ley N° 21.719 sanciona las infracciones leves con multas de hasta '
+      + '5.000 UTM y las graves con hasta 10.000 UTM. Revisa los puntos marcados antes de que se conviertan en un problema.',
+  },
+  low: {
+    icon: '✓',
+    title: 'Buen nivel de seguridad',
+    text: 'No observamos problemas importantes en lo que se puede revisar desde un navegador. '
+      + 'Mantén la política de privacidad actualizada y vuelve a revisar el sitio cuando hagas cambios.',
+  },
+};
+
+function renderVerdict(data, score) {
+  const level = scoreLevel(score);
+  const verdict = VERDICTS[level];
+  const box = $('verdict');
+  box.className = `verdict verdict-${level}`;
+  $('verdictIcon').textContent = verdict.icon;
+  $('verdictTitle').textContent = verdict.title;
+  $('verdictText').textContent = verdict.text;
+  const counts = countsOf(data);
+  const parts = [];
+  if (counts.brechas) parts.push(plural(counts.brechas, 'posible brecha', 'posibles brechas'));
+  if (counts.alertas) parts.push(plural(counts.alertas, 'punto por revisar', 'puntos por revisar'));
+  let summary = parts.length ? `Encontramos ${parts.join(' y ')}.` : '';
+  if (summary && data.details_locked) summary += ' Crea una cuenta gratuita para ver el detalle de cada punto y cómo corregirlo.';
+  $('verdictCounts').textContent = summary;
+  show($('verdictCounts'), Boolean(summary));
+  show(box);
+  // Reinicia la animación de entrada cada vez que se muestra un resultado.
+  box.classList.remove('animate');
+  void box.offsetWidth;
+  box.classList.add('animate');
 }
 
 function resultTitle(data) {
@@ -195,21 +334,104 @@ function renderResult(data) {
   const locked = Boolean(data.details_locked);
   $('resTitle').textContent = resultTitle(data);
   $('resMeta').textContent = `Analizado el ${formatDate(data.created_at)}; disponible hasta el ${formatDate(data.expires_at)}`;
-  renderGauge(Number(data.risk_percentage) || 0);
+  const score = scoreOf(data);
+  renderGauge(score);
+  renderVerdict(data, score);
   // Sin cuenta solo se muestra el porcentaje; el servidor tampoco envía los hallazgos.
   show($('lockedPanel'), locked);
   show($('findingsList'), !locked);
   show($('btnPdf'), !locked);
   show($('btnShowEmail'), !locked);
-  $('findingsList').replaceChildren(...(data.findings || []).map(buildFinding));
+  // Las brechas se muestran primero y las tarjetas entran una tras otra.
+  const order = { BRECHA: 0, ALERTA: 1, NO_CONCLUYENTE: 2, INFORMATIVO: 3, NO_APLICA: 4, CUMPLE: 5 };
+  const findings = [...(data.findings || [])].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
+  $('findingsList').replaceChildren(...findings.map((f, i) => {
+    const li = buildFinding(f);
+    li.style.setProperty('--i', String(i));
+    return li;
+  }));
+  resetContactAsk();
 
   show($('emailForm'), false);
   $('btnShowEmail').setAttribute('aria-expanded', 'false');
   message($('actionMsg'), '');
   show($('results'));
   $('resTitle').focus({ preventScroll: true });
-  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  $('results').scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+  $('results').scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+}
+
+// ------------------------------------------------------------------ ¿Te contactamos?
+const answeredContact = new Set();   // análisis ya respondidos en esta visita
+
+function resetContactAsk() {
+  const audit = state.audit;
+  // No se pregunta a los administradores ni dos veces por el mismo análisis.
+  show($('contactAsk'), Boolean(audit) && !answeredContact.has(audit.id) && !isAdmin());
+  show($('contactButtons'), true);
+  show($('contactForm'), false);
+  message($('contactMsg'), '');
+}
+
+function openContactForm() {
+  const user = state.user;
+  const guest = !user;
+  // Con cuenta se usan sus datos; solo se piden los que falten (cuentas antiguas sin nombre o celular).
+  show($('contactGuestFields'), guest || !user.full_name);
+  show($('contactAccountInfo'), !guest);
+  if (!guest) {
+    $('contactAccountInfo').textContent = `Te contactaremos con los datos de tu cuenta: ${user.full_name || ''} `
+      + `${user.email}${user.phone ? ' · ' + user.phone : ''}.`;
+    $('contactEmail').value = user.email;
+  }
+  show($('contactButtons'), false);
+  show($('contactForm'), true);
+  $('contactConsent').checked = false;
+  (guest ? $('contactName') : $('contactConsent')).focus();
+}
+
+async function sendContactAnswer(body) {
+  const audit = state.audit;
+  return api(`/audit/${audit.id}/contact`, { method: 'POST', body, token: state.tokens.get(audit.id) });
+}
+
+async function onContactNo() {
+  const audit = state.audit;
+  try { await sendContactAnswer({ wants_contact: false }); } catch (_) { /* «No» no guarda nada */ }
+  answeredContact.add(audit.id);
+  show($('contactButtons'), false);
+  message($('contactMsg'), 'Entendido, no te contactaremos. Puedes descargar el informe cuando quieras.');
+}
+
+async function onContactSubmit(event) {
+  event.preventDefault();
+  if (!$('contactConsent').checked) {
+    message($('contactMsg'), 'Marca la autorización para que podamos contactarte.', 'error');
+    return;
+  }
+  const body = {
+    wants_contact: true, consent: true,
+    full_name: $('contactName').value.trim(), email: $('contactEmail').value.trim(),
+    phone: $('contactPhone').value.trim(), company: $('contactCompany').value.trim(),
+  };
+  if (!state.user && (!body.full_name || !body.email)) {
+    message($('contactMsg'), 'Escribe tu nombre y tu correo para que podamos contactarte.', 'error');
+    return;
+  }
+  if (body.phone && !phoneIsValid(body.phone)) {
+    message($('contactMsg'), 'El celular debe ser chileno, de 9 dígitos y comenzar con 9.', 'error');
+    return;
+  }
+  $('btnContactSend').disabled = true;
+  try {
+    const data = await sendContactAnswer(body);
+    answeredContact.add(state.audit.id);
+    show($('contactForm'), false);
+    message($('contactMsg'), data.message, 'ok');
+  } catch (err) {
+    message($('contactMsg'), err.message, 'error');
+  } finally {
+    $('btnContactSend').disabled = false;
+  }
 }
 
 async function downloadPdf(auditId) {
@@ -280,7 +502,19 @@ function historyMessageRow(text, isError = false) {
   return tr;
 }
 
+function renderAccountData() {
+  const user = state.user || {};
+  const rows = [['Nombre', user.full_name], ['Correo', user.email], ['RUT', user.rut], ['Celular', user.phone],
+                ['Empresa', user.company]];
+  $('accountData').replaceChildren(...rows.flatMap(([label, value]) => {
+    const dt = document.createElement('dt'); dt.textContent = label;
+    const dd = document.createElement('dd'); dd.textContent = value || '—';
+    return [dt, dd];
+  }));
+}
+
 async function loadHistory() {
+  renderAccountData();
   const body = $('historyBody');
   body.replaceChildren(historyMessageRow('Cargando…'));
   try {
@@ -291,8 +525,9 @@ async function loadHistory() {
       const tr = document.createElement('tr');
       const urlTd = document.createElement('td'); urlTd.className = 'url-cell'; urlTd.textContent = item.url;
       const riskTd = document.createElement('td');
-      const pill = document.createElement('span'); pill.className = 'risk-pill'; pill.style.color = riskColor(item.risk_percentage);
-      pill.textContent = `${item.risk_percentage}%`; riskTd.append(pill);
+      const score = scoreOf(item);
+      const pill = document.createElement('span'); pill.className = 'risk-pill'; pill.style.color = securityColor(score);
+      pill.textContent = `${score}%`; riskTd.append(pill);
       const dateTd = document.createElement('td'); dateTd.textContent = formatDate(item.created_at);
       const actTd = document.createElement('td'); actTd.className = 'actions-cell';
       const actions = document.createElement('div'); actions.className = 'row-actions';
@@ -333,14 +568,16 @@ async function onDeleteAccount(event) {
 
 // ------------------------------------------------------------------ Administración
 const ADMIN_COLUMNS = {
-  audits: ['Dirección analizada', 'Riesgo', 'Fecha', 'Usuario', 'Acciones'],
-  users: ['Correo', 'Rol', 'Registrado', 'Análisis', 'Última actividad', 'Acciones'],
-  sites: ['Sitio', 'Análisis', 'Último riesgo', 'Último análisis', 'Acciones'],
+  audits: ['Dirección analizada', 'Seguridad', 'Fecha', 'Usuario', 'Acciones'],
+  users: ['Nombre', 'Correo', 'RUT', 'Celular', 'Empresa', 'Rol', 'Registrado', 'Análisis', 'Última actividad', 'Acciones'],
+  sites: ['Sitio', 'Análisis', 'Última seguridad', 'Último análisis', 'Acciones'],
+  contacts: ['Nombre', 'Correo', 'Celular', 'Empresa', 'Sitio', 'Seguridad', 'Fecha', 'Estado', 'Acciones'],
 };
 const EMPTY_MESSAGES = {
   audits: 'No hay análisis que coincidan.',
   users: 'No hay usuarios que coincidan.',
   sites: 'No hay páginas analizadas que coincidan.',
+  contacts: 'No hay solicitudes de contacto.',
 };
 const adminState = { owner: null };   // { id, email } cuando se filtra el historial por usuario
 
@@ -360,12 +597,13 @@ function cell(text, className = '') {
   return td;
 }
 
-function riskCell(risk) {
+function scoreCell(score) {
   const td = document.createElement('td');
   const pill = document.createElement('span');
   pill.className = 'risk-pill';
-  pill.style.color = riskColor(risk);
-  pill.textContent = `${risk}%`;
+  if (!Number.isFinite(score)) { pill.textContent = '–'; td.append(pill); return td; }
+  pill.style.color = securityColor(score);
+  pill.textContent = `${score}%`;
   td.append(pill);
   return td;
 }
@@ -417,7 +655,7 @@ function ownerCell(item) {
 
 function auditRow(item) {
   const tr = document.createElement('tr');
-  tr.append(cell(item.url, 'url-cell'), riskCell(item.risk_percentage), cell(formatDate(item.created_at)),
+  tr.append(cell(item.url, 'url-cell'), scoreCell(scoreOf(item)), cell(formatDate(item.created_at)),
             ownerCell(item), auditActions(item.id));
   return tr;
 }
@@ -426,24 +664,50 @@ function userRow(item) {
   const tr = document.createElement('tr');
   const role = cell(item.role === 'admin' ? 'Administrador' : 'Usuario', item.role === 'admin' ? 'role-admin' : '');
   const last = item.last_activity ? formatDate(item.last_activity) : 'Sin análisis';
-  tr.append(cell(item.email, 'email-cell'), role, cell(formatDate(item.created_at)), cell(String(item.audits)),
+  tr.append(cell(item.full_name || '—'), cell(item.email, 'email-cell'), cell(item.rut || '—'), cell(item.phone || '—'),
+            cell(item.company || '—'), role, cell(formatDate(item.created_at)), cell(String(item.audits)),
             cell(last), actionsCell(rowButton('Ver historial', () => showUserHistory({ id: item.id, email: item.email }))));
   return tr;
 }
 
 function siteRow(item) {
   const tr = document.createElement('tr');
-  tr.append(cell(item.site, 'url-cell'), cell(String(item.analyses)), riskCell(item.last_risk),
+  tr.append(cell(item.site, 'url-cell'), cell(String(item.analyses)), scoreCell(Number.isFinite(item.last_security) ? item.last_security : 100 - item.last_risk),
             cell(formatDate(item.last_analysed_at)), auditActions(item.last_audit_id));
   return tr;
 }
 
-const ADMIN_ROWS = { audits: auditRow, users: userRow, sites: siteRow };
+function contactRow(item) {
+  const tr = document.createElement('tr');
+  if (item.status === 'contactado') tr.className = 'row-done';
+  const status = cell(item.status === 'contactado' ? 'Contactado' : 'Pendiente',
+                      item.status === 'contactado' ? 'status-done' : 'status-pending');
+  const toggle = rowButton(item.status === 'contactado' ? 'Marcar pendiente' : 'Marcar contactado', async () => {
+    try {
+      await api(`/admin/contacts/${item.id}`, { method: 'PATCH',
+        body: { status: item.status === 'contactado' ? 'pendiente' : 'contactado' } });
+      await loadAdmin();
+    } catch (err) { alert(err.message); }
+  });
+  const remove = rowButton('Eliminar', async () => {
+    if (!confirm('¿Eliminar esta solicitud de contacto?')) return;
+    try { await api(`/admin/contacts/${item.id}`, { method: 'DELETE' }); await loadAdmin(); } catch (err) { alert(err.message); }
+  });
+  const buttons = [toggle, remove];
+  if (item.audit_id) buttons.unshift(rowButton('Ver análisis', () => { void openAuditDetail(item.audit_id); }));
+  tr.append(cell(item.full_name), cell(item.email, 'email-cell'), cell(item.phone || '—'), cell(item.company || '—'),
+            cell(item.site, 'url-cell'), scoreCell(item.security_score), cell(formatDate(item.created_at)), status,
+            actionsCell(...buttons));
+  return tr;
+}
+
+const ADMIN_ROWS = { audits: auditRow, users: userRow, sites: siteRow, contacts: contactRow };
 
 function adminPath(mode) {
   const q = encodeURIComponent($('adminQuery').value.trim());
   if (mode === 'users') return `/admin/users?q=${q}`;
   if (mode === 'sites') return `/admin/sites?q=${q}`;
+  if (mode === 'contacts') return `/admin/contacts?q=${q}`;
   const owner = adminState.owner ? `&owner=${encodeURIComponent(adminState.owner.id)}` : '';
   return `/admin/audits?limit=500&q=${q}${owner}`;
 }
@@ -461,6 +725,7 @@ async function loadAdminStats() {
     $('statAudits').textContent = String(stats.audits);
     $('statGuests').textContent = String(stats.guest_audits);
     $('statUsers').textContent = String(stats.users);
+    $('statContacts').textContent = String(stats.pending_contacts ?? 0);
   } catch (err) {
     console.info('No se pudieron cargar las estadísticas:', err.message);
   }
@@ -537,6 +802,7 @@ function setAuthMode(mode) {
   $('authPassword').autocomplete = mode === 'register' ? 'new-password' : 'current-password';
   show($('pwHelp'), mode === 'register');
   show($('privacyWrap'), mode === 'register');
+  show($('profileFields'), mode === 'register');
   message($('authError'), '');
   if (!codeStep) stopResendTimer();
 }
@@ -599,16 +865,63 @@ async function submitCredentials(mode) {
     return;
   }
   if (!email || !password) { message($('authError'), 'Completa el correo y la contraseña.', 'error'); return; }
-  if (mode === 'register' && !$('acceptPrivacy').checked) { message($('authError'), 'Debes aceptar la política de privacidad.', 'error'); return; }
+  let profile = {};
+  if (mode === 'register') {
+    const [data, error, field] = readProfile();
+    if (error) { message($('authError'), error, 'error'); $(field).focus(); return; }
+    profile = data;
+    if (!$('acceptPrivacy').checked) { message($('authError'), 'Debes aceptar la política de privacidad.', 'error'); return; }
+  }
   try {
     if (mode === 'register') {
-      showCodeStep('verify', await api('/auth/register', { method: 'POST', body: { email, password, accept_privacy: true } }));
+      showCodeStep('verify', await api('/auth/register', {
+        method: 'POST', body: { email, password, accept_privacy: true, ...profile },
+      }));
     } else {
       await finishLogin(await api('/auth/login', { method: 'POST', body: { email, password } }));
     }
   } finally {
     $('authPassword').value = '';
   }
+}
+
+// RUT chileno: módulo 11 (la misma validación se repite en el servidor).
+function rutIsValid(value) {
+  const clean = value.replace(/[.\s]/g, '').toUpperCase();
+  const match = /^(\d{7,8})-?([\dK])$/.exec(clean);
+  if (!match) return false;
+  let total = 0; let factor = 2;
+  for (const digit of [...match[1]].reverse()) {
+    total += Number(digit) * factor;
+    factor = factor === 7 ? 2 : factor + 1;
+  }
+  const expected = 11 - (total % 11);
+  const dv = expected === 11 ? '0' : expected === 10 ? 'K' : String(expected);
+  return dv === match[2];
+}
+
+function formatRut(value) {
+  const clean = value.replace(/[^\dkK]/g, '').toUpperCase().slice(0, 9);
+  if (clean.length < 2) return clean;
+  const body = clean.slice(0, -1).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${body}-${clean.slice(-1)}`;
+}
+
+function phoneIsValid(value) {
+  let digits = value.replace(/[\s().+-]/g, '');
+  if (digits.startsWith('56') && digits.length === 11) digits = digits.slice(2);
+  return /^9\d{8}$/.test(digits);
+}
+
+function readProfile() {
+  const profile = {
+    full_name: $('regName').value.trim(), rut: $('regRut').value.trim(),
+    phone: $('regPhone').value.trim(), company: $('regCompany').value.trim(),
+  };
+  if (profile.full_name.split(/\s+/).length < 2) return [null, 'Escribe tu nombre y apellido.', 'regName'];
+  if (!rutIsValid(profile.rut)) return [null, 'El RUT no es válido: revisa el número y el dígito verificador.', 'regRut'];
+  if (!phoneIsValid(profile.phone)) return [null, 'El celular debe ser chileno, de 9 dígitos y comenzar con 9.', 'regPhone'];
+  return [profile, null, null];
 }
 
 function readCode(inputId) {
@@ -764,6 +1077,11 @@ document.addEventListener('DOMContentLoaded', () => {
   $('verifyCode').addEventListener('input', () => onlyDigits($('verifyCode')));
   $('resetCode').addEventListener('input', () => onlyDigits($('resetCode')));
   $('btnForgot').addEventListener('click', onForgot);
+  $('regRut').addEventListener('input', () => { $('regRut').value = formatRut($('regRut').value); });
+  $('btnContactYes').addEventListener('click', openContactForm);
+  $('btnContactNo').addEventListener('click', () => { void onContactNo(); });
+  $('btnContactCancel').addEventListener('click', () => { show($('contactForm'), false); show($('contactButtons'), true); });
+  $('contactForm').addEventListener('submit', (event) => { void onContactSubmit(event); });
   $('authCancel').addEventListener('click', () => { stopResendTimer(); $('authDialog').close(); });
   $('authForm').addEventListener('submit', (event) => { void onAuthSubmit(event); });
   void refreshSession();
