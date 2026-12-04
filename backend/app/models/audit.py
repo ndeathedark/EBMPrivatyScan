@@ -23,6 +23,29 @@ class User(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     audits = relationship("AuditRecord", back_populates="owner", cascade="all, delete-orphan")
+    # Tablas propias (no requieren migrar "users"); se borran junto con la cuenta.
+    password_reset = relationship("PasswordReset", uselist=False, cascade="all, delete-orphan")
+    security = relationship("UserSecurity", uselist=False, cascade="all, delete-orphan")
+
+
+class PasswordReset(Base):
+    """Solicitud de recuperación de contraseña con un código de 6 dígitos (solo su hash)."""
+    __tablename__ = "password_resets"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    code_hash = Column(String(64), nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    last_sent_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class UserSecurity(Base):
+    """Versión de las sesiones de la cuenta: al cambiar la contraseña sube en 1 y toda
+    sesión emitida con la versión anterior deja de valer en cualquier dispositivo."""
+    __tablename__ = "user_security"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    session_version = Column(Integer, nullable=False, default=0)
 
 
 class PendingRegistration(Base):

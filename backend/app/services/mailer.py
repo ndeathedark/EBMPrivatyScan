@@ -49,6 +49,41 @@ def send_verification_email(to_address: str, code: str, minutes: int) -> None:
     _deliver(msg)
 
 
+def send_password_reset_email(to_address: str, code: str, minutes: int) -> None:
+    if not settings.smtp_enabled:
+        raise MailNotConfiguredError("El envío por correo no está configurado en este servidor.")
+    msg = EmailMessage()
+    msg["Subject"] = f"{code} es tu código para recuperar la contraseña de EBMPrivatyScan"
+    msg["From"] = settings.smtp_from
+    msg["To"] = to_address
+    msg.set_content(
+        "Hola:\n\n"
+        "Recibimos una solicitud para cambiar la contraseña de tu cuenta en EBMPrivatyScan.\n"
+        "Ingresa este código para elegir una contraseña nueva:\n\n"
+        f"    {code}\n\n"
+        f"El código vence en {minutes} minutos y solo sirve una vez. Nadie de EBMPrivatyScan "
+        "te lo pedirá por teléfono ni por mensaje.\n\n"
+        "Si no lo pediste tú, ignora este correo: tu contraseña actual sigue funcionando.\n"
+    )
+    _deliver(msg)
+
+
+def send_password_changed_email(to_address: str) -> None:
+    if not settings.smtp_enabled:
+        raise MailNotConfiguredError("El envío por correo no está configurado en este servidor.")
+    msg = EmailMessage()
+    msg["Subject"] = "Tu contraseña de EBMPrivatyScan fue cambiada"
+    msg["From"] = settings.smtp_from
+    msg["To"] = to_address
+    msg.set_content(
+        "Hola:\n\n"
+        "La contraseña de tu cuenta en EBMPrivatyScan se cambió recién y se cerraron las sesiones abiertas "
+        "en otros dispositivos.\n\n"
+        "Si no fuiste tú, recupera la contraseña de inmediato desde «Ingresar → ¿Olvidaste tu contraseña?».\n"
+    )
+    _deliver(msg)
+
+
 def send_report_email(to_address: str, audited_url: str, pdf_bytes: bytes, filename: str) -> None:
     if not settings.smtp_enabled:
         raise MailNotConfiguredError("El envío por correo no está configurado en este servidor.")

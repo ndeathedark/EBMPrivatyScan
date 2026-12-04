@@ -21,8 +21,10 @@ from app.security import rate_limiter  # noqa: E402
 
 CSRF = {"X-Requested-With": "EBMPrivatyScan"}
 
-# Códigos de verificación "enviados" durante cada prueba: {correo: [códigos]}
+# Códigos "enviados" durante cada prueba: {correo: [códigos]} y avisos de cambio de contraseña
 SENT_CODES: dict[str, list[str]] = {}
+RESET_CODES: dict[str, list[str]] = {}
+CHANGED_NOTICES: list[str] = []
 
 FAKE_TARGET = {"url": "https://ejemplo.cl/", "scheme": "https", "hostname": "ejemplo.cl", "port": 443,
                "addresses": ["93.184.215.14"]}
@@ -65,8 +67,15 @@ def _mock_network(monkeypatch):
     def fake_send_code(to_address, code, minutes):
         SENT_CODES.setdefault(to_address, []).append(code)
 
+    def fake_send_reset(to_address, code, minutes):
+        RESET_CODES.setdefault(to_address, []).append(code)
+
     SENT_CODES.clear()
+    RESET_CODES.clear()
+    CHANGED_NOTICES.clear()
     monkeypatch.setattr(auth_router, "send_verification_email", fake_send_code)
+    monkeypatch.setattr(auth_router, "send_password_reset_email", fake_send_reset)
+    monkeypatch.setattr(auth_router, "send_password_changed_email", CHANGED_NOTICES.append)
     rate_limiter.reset()
 
 

@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light dark">
   <title>EBMPrivatyScan: diagnóstico de privacidad web</title>
-  <link rel="stylesheet" href="styles.css?v=2.7">
-  <script src="app.js?v=2.7" defer></script>
+  <link rel="stylesheet" href="styles.css?v=2.8">
+  <script src="app.js?v=2.8" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Saltar al contenido</a>
@@ -214,25 +214,40 @@
       <div id="credentialsStep">
         <label for="authEmail" class="field-label">Correo</label>
         <input type="email" id="authEmail" autocomplete="email" required maxlength="254">
-        <label for="authPassword" class="field-label">Contraseña</label>
-        <input type="password" id="authPassword" autocomplete="current-password" required maxlength="128" aria-describedby="pwHelp">
-        <p class="help" id="pwHelp" hidden>Mínimo 10 caracteres, con mayúsculas, minúsculas y un número.</p>
+        <div id="passwordWrap">
+          <label for="authPassword" class="field-label">Contraseña</label>
+          <input type="password" id="authPassword" autocomplete="current-password" required maxlength="128" aria-describedby="pwHelp">
+          <p class="help" id="pwHelp" hidden>Mínimo 10 caracteres, con mayúsculas, minúsculas y un número.</p>
+          <p class="forgot-row" id="forgotWrap">
+            <button type="button" class="btn btn-link" id="btnForgot">¿Olvidaste tu contraseña?</button>
+          </p>
+        </div>
         <label class="check" id="privacyWrap" hidden>
           <input type="checkbox" id="acceptPrivacy">
           <span>Leí y acepto la <a href="privacidad.html" target="_blank" rel="noopener">política de privacidad</a> de la plataforma.</span>
         </label>
       </div>
       <div id="verifyStep" hidden>
-        <p class="notice" id="verifySent">Te enviamos un código de 6 dígitos a <strong id="verifyEmail"></strong>. Revisa también la carpeta de spam.</p>
+        <p class="notice">Te enviamos un código de 6 dígitos a <strong id="verifyEmail"></strong>. Revisa también la carpeta de spam.</p>
         <label for="verifyCode" class="field-label">Código de verificación</label>
         <input type="text" id="verifyCode" class="code-input" inputmode="numeric" autocomplete="one-time-code"
                pattern="[0-9]{6}" maxlength="6" aria-describedby="verifyHelp">
         <p class="help" id="verifyHelp">El código vence en <span id="verifyMinutes">15</span> minutos. Sin él, la cuenta no se crea.</p>
-        <p class="help resend-row">
-          <button type="button" class="btn btn-link" id="btnResendCode">Reenviar código</button>
-          <span id="resendTimer" aria-live="polite"></span>
-        </p>
       </div>
+      <div id="resetStep" hidden>
+        <p class="notice">Si <strong id="resetEmail"></strong> tiene una cuenta, te enviamos un código de 6 dígitos. Revisa también la carpeta de spam.</p>
+        <label for="resetCode" class="field-label">Código de recuperación</label>
+        <input type="text" id="resetCode" class="code-input" inputmode="numeric" autocomplete="one-time-code"
+               pattern="[0-9]{6}" maxlength="6" aria-describedby="resetCodeHelp">
+        <p class="help" id="resetCodeHelp">El código vence en <span id="resetMinutes">15</span> minutos.</p>
+        <label for="resetPassword" class="field-label">Contraseña nueva</label>
+        <input type="password" id="resetPassword" autocomplete="new-password" maxlength="128" aria-describedby="resetPwHelp">
+        <p class="help" id="resetPwHelp">Mínimo 10 caracteres, con mayúsculas, minúsculas y un número. Al cambiarla se cierran las sesiones abiertas en otros dispositivos.</p>
+      </div>
+      <p class="help resend-row" id="resendRow" hidden>
+        <button type="button" class="btn btn-link" id="btnResendCode">Reenviar código</button>
+        <span id="resendTimer" aria-live="polite"></span>
+      </p>
       <p id="authError" class="notice notice-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button type="button" class="btn btn-link" id="authSwitch">Crear una cuenta</button>

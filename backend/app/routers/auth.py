@@ -15,8 +15,14 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
-from ..models.audit import PendingRegistration, User
-from ..services.mailer import MailDeliveryError, MailNotConfiguredError, send_verification_email
+from ..models.audit import PasswordReset, PendingRegistration, User
+from ..services.mailer import (
+    MailDeliveryError,
+    MailNotConfiguredError,
+    send_password_changed_email,
+    send_password_reset_email,
+    send_verification_email,
+)
 from .audits import as_aware
 from ..security import (
     _DUMMY_HASH,
@@ -30,6 +36,7 @@ from ..security import (
     normalize_email,
     rate_limiter,
     require_user,
+    revoke_sessions,
     validate_password_policy,
     verify_password,
 )
@@ -51,6 +58,16 @@ class VerifyRequest(BaseModel):
 
 class ResendRequest(BaseModel):
     email: str = Field(max_length=254)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(max_length=254)
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str = Field(max_length=254)
+    code: str = Field(max_length=12)
+    new_password: str = Field(max_length=128)
 
 
 CODE_RE = re.compile(r"^\d{6}$")
@@ -75,17 +92,19 @@ def _mask(email: str) -> str:
     return f"{local[:1]}***@{domain}"
 
 
-def _deliver_code(email: str, code: str) -> None:
+def _deliver_code(email: str, code: str, purpose: str = "register") -> None:
     """Envía el código. Sin SMTP en desarrollo, lo escribe en el log del backend para
     poder probar (docker compose logs backend); en producción el SMTP es obligatorio."""
+    reset = purpose == "reset"
     try:
-        send_verification_email(email, code, settings.verification_code_minutes)
+        sender = send_password_reset_email if reset else send_verification_email
+        sender(email, code, settings.verification_code_minutes)
     except MailNotConfiguredError as exc:
         if settings.is_production:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                                "El registro no está disponible: falta configurar el envío de correo.") from exc
-        logger.warning("SMTP no configurado (solo desarrollo). Código de verificación para %s: %s",
-                       _mask(email), code)
+                                "Esta función no está disponible: falta configurar el envío de correo.") from exc
+        label = "Código de recuperación" if reset else "Código de verificación"
+        logger.warning("SMTP no configurado (solo desarrollo). %s para %s: %s", label, _mask(email), code)
     except MailDeliveryError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY,
                             "No pudimos enviar el código a ese correo. Revisa la dirección e inténtalo de nuevo.") from exc
@@ -245,3 +264,98 @@ def delete_account(body: DeleteAccountRequest, response: Response,
     clear_session(response)
     logger.info("Cuenta eliminada id=%s", user.id)
     return {"ok": True}
+
+# ------------------------------------------------------- recuperación de contraseña
+RESET_SENT_MESSAGE = ("Si el correo tiene una cuenta, te enviamos un código de 6 dígitos. "
+                      "Revisa también la carpeta de spam.")
+
+
+@router.post("/password/forgot", status_code=status.HTTP_202_ACCEPTED)
+def forgot_password(body: ForgotPasswordRequest, request: Request, db: Session = Depends(get_db)):
+    """Paso 1: envía un código al correo de la cuenta.
+
+    La respuesta es la misma exista o no la cuenta, para no revelar qué correos están registrados.
+    """
+    rate_limiter.check(f"forgot:{client_ip(request)}", settings.login_rate_per_15min, 900)
+    email = normalize_email(body.email)
+    if settings.is_production and not settings.smtp_enabled:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "Esta función no está disponible: falta configurar el envío de correo.")
+    response = {"ok": True, "message": RESET_SENT_MESSAGE, "email": email,
+                "expires_in_minutes": settings.verification_code_minutes,
+                "resend_after_seconds": settings.verification_resend_seconds}
+    user = db.query(User).filter(User.email == email).first()
+    if user is None or not user.is_active:
+        return response
+    now = datetime.now(timezone.utc)
+    reset = db.get(PasswordReset, user.id)
+    if reset is not None and (now - as_aware(reset.last_sent_at)).total_seconds() < settings.verification_resend_seconds:
+        return response   # espera mínima entre envíos; el código anterior sigue sirviendo
+    try:
+        rate_limiter.check(f"forgot-email:{email}", 5, 3600)   # máximo de correos por hora a una dirección
+    except HTTPException:
+        return response
+    code = new_verification_code()
+    if reset is None:
+        reset = PasswordReset(user_id=user.id, code_hash="", expires_at=now)
+        db.add(reset)
+    reset.code_hash = hash_verification_code(email, code, purpose="reset")
+    reset.attempts = 0
+    reset.last_sent_at = now
+    reset.expires_at = now + timedelta(minutes=settings.verification_code_minutes)
+    db.commit()
+    try:
+        _deliver_code(email, code, purpose="reset")
+    except HTTPException:
+        # Fallo del servidor de correo: se informa en el log, pero la respuesta no cambia.
+        db.delete(reset)
+        db.commit()
+        logger.warning("No se pudo enviar el código de recuperación a %s", _mask(email))
+        return response
+    logger.info("Código de recuperación enviado a la cuenta id=%s", user.id)
+    return response
+
+
+@router.post("/password/reset")
+def reset_password(body: ResetPasswordRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    """Paso 2: con el código correcto, guarda la contraseña nueva, cierra las demás sesiones e ingresa."""
+    rate_limiter.check(f"reset:{client_ip(request)}", settings.login_rate_per_15min * 2, 900)
+    email = normalize_email(body.email)
+    code = (body.code or "").strip()
+    if not CODE_RE.match(code):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El código tiene 6 dígitos.")
+    user = db.query(User).filter(User.email == email).first()
+    reset = db.get(PasswordReset, user.id) if user is not None else None
+    if user is None or reset is None or not user.is_active:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, INVALID_CODE_MESSAGE)
+    if as_aware(reset.expires_at) < datetime.now(timezone.utc):
+        db.delete(reset)
+        db.commit()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, INVALID_CODE_MESSAGE)
+    if not hmac.compare_digest(hash_verification_code(email, code, purpose="reset"), reset.code_hash):
+        reset.attempts += 1
+        remaining = settings.verification_max_attempts - reset.attempts
+        if remaining <= 0:
+            db.delete(reset)
+            db.commit()
+            logger.warning("Recuperación anulada por intentos fallidos en la cuenta id=%s", user.id)
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                "Superaste el número de intentos. Solicita un código nuevo.")
+        db.commit()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"El código no es correcto. Te quedan {remaining} intento(s).")
+    # El código es correcto: recién ahora se valida la contraseña nueva (no gasta intentos).
+    validate_password_policy(body.new_password)
+    if verify_password(body.new_password, user.password_hash):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "La contraseña nueva debe ser distinta de la anterior.")
+    user.password_hash = hash_password(body.new_password)
+    db.delete(reset)
+    revoke_sessions(db, user)
+    db.commit()
+    create_session(response, user)
+    logger.info("Contraseña restablecida en la cuenta id=%s; sesiones anteriores cerradas", user.id)
+    try:
+        send_password_changed_email(user.email)
+    except (MailNotConfiguredError, MailDeliveryError):
+        pass    # el aviso es informativo: si no se puede enviar, el cambio igual se completa
+    return user_public(user)
