@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
-from ..models.audit import AuditRecord, ContactRequest, Finding, User
+from ..models.audit import AuditRecord, ContactRequest, Finding, User, WhatsAppClick
 from ..security import (
     can_access_audit,
     client_ip,
@@ -337,3 +337,15 @@ def contact_answer(audit_id: int, body: ContactAnswer, request: Request,
     logger.info("Solicitud de contacto registrada para la auditoría id=%s", audit.id)
     return {"ok": True, "saved": True,
             "message": "¡Listo! Nuestro equipo te contactará para ayudarte a mejorar tu sitio."}
+
+
+@router.post("/audit/{audit_id}/whatsapp-click")
+def whatsapp_click(audit_id: int, request: Request, user: Optional[User] = Depends(get_optional_user),
+                   db: Session = Depends(get_db), x_audit_token: Optional[str] = Header(default=None, max_length=128)):
+    """Cuenta un clic en «Escríbenos por WhatsApp» para medir la conversión (sin datos personales)."""
+    audit = _get_accessible_audit(audit_id, db, user, x_audit_token)
+    rate_limiter.check(f"wa-click:{client_ip(request)}", 30, 3600)
+    db.add(WhatsAppClick(audit_id=audit.id, site_url=audit.url, security_score=security_score(audit.risk_percentage),
+                         has_account=user is not None))
+    db.commit()
+    return {"ok": True}

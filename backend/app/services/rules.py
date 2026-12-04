@@ -231,10 +231,16 @@ def _policy(dom: dict) -> dict:
     limitation = ("Se extraen solo datos escritos de forma explícita. No se evalúa si el contenido es suficiente o "
                   "correcto desde el punto de vista jurídico.")
     if not policy.get("url"):
-        return _finding(cat, BRECHA, "alta",
-                        "No se encontró una política de privacidad: ni un enlace en la página ni en las direcciones "
-                        "habituales del sitio. Las personas deben poder conocer quién trata sus datos, para qué y "
-                        "cómo ejercer sus derechos.", evidence,
+        explanation = ("No se encontró una política de privacidad: ni un enlace en la página ni en las direcciones "
+                       "habituales del sitio. Las personas deben poder conocer quién trata sus datos, para qué y "
+                       "cómo ejercer sus derechos.")
+        if (dom.get("cookie_banner") or {}).get("found"):
+            # Caso frecuente: el banner dice «Respetamos su privacidad» y se confunde con la política.
+            evidence["aviso_de_cookies_encontrado"] = True
+            explanation += (" El sitio sí muestra un aviso de cookies, pero ese aviso no reemplaza a la política de "
+                            "privacidad: solo permite aceptar o rechazar cookies y no explica qué datos se recogen "
+                            "en los formularios, con qué fin ni cómo ejercer los derechos.")
+        return _finding(cat, BRECHA, "alta", explanation, evidence,
                         limitation + " Si la política existe en otra dirección, verifica que esté enlazada en el pie "
                         "de página de todas las páginas.")
     not_linked = not policy.get("linked", True)

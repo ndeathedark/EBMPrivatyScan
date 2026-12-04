@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light dark">
   <title>EBMPrivatyScan: diagnóstico de privacidad web</title>
-  <link rel="stylesheet" href="styles.css?v=2.9">
-  <script src="app.js?v=2.9" defer></script>
+  <link rel="stylesheet" href="styles.css?v=2.10">
+  <script src="app.js?v=2.10" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Saltar al contenido</a>
@@ -161,6 +161,19 @@
           <p class="notice" id="contactMsg" role="status" hidden></p>
         </section>
 
+        <section class="wa-help" id="waHelp" hidden aria-labelledby="waTitle">
+          <div>
+            <h3 id="waTitle">¿Prefieres hablar ahora?</h3>
+            <p class="help">Escríbenos por WhatsApp y te ayudamos a corregir las fallas detectadas. El mensaje ya
+              incluye el sitio y su resultado; puedes editarlo antes de enviarlo.</p>
+            <p class="help wa-note">La conversación se realiza en WhatsApp (Meta) según sus propios términos.</p>
+          </div>
+          <a class="btn btn-whatsapp" id="btnWhatsApp" href="#" target="_blank" rel="noopener noreferrer">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12 3C7 3 3 6.6 3 11c0 2.2 1 4.2 2.7 5.6L5 21l4.3-2.2c.9.2 1.8.3 2.7.3 5 0 9-3.6 9-8S17 3 12 3Zm-4 9.2a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Zm4 0a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Zm4 0a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Z"/></svg>
+            Escríbenos por WhatsApp
+          </a>
+        </section>
+
         <p class="disclaimer">
           Diagnóstico automatizado y preliminar de la evidencia visible desde un navegador. No es una certificación de
           cumplimiento ni asesoría jurídica, y puede contener falsos positivos o negativos.
@@ -232,6 +245,7 @@
         <div><dt>De invitados</dt><dd id="statGuests">–</dd></div>
         <div><dt>Cuentas</dt><dd id="statUsers">–</dd></div>
         <div class="stat-alert"><dt>Contactos pendientes</dt><dd id="statContacts">–</dd></div>
+        <div><dt>Clics en WhatsApp</dt><dd id="statWhatsApp">–</dd></div>
       </dl>
 
       <form id="adminSearch" class="admin-tools" novalidate>
@@ -243,6 +257,7 @@
           <label><input type="radio" name="adminMode" value="users"> <span>Usuarios</span></label>
           <label><input type="radio" name="adminMode" value="sites"> <span>Por sitio</span></label>
           <label><input type="radio" name="adminMode" value="contacts"> <span>Contactos</span></label>
+          <label><input type="radio" name="adminMode" value="whatsapp"> <span>WhatsApp</span></label>
         </fieldset>
         <button type="submit" class="btn btn-primary">Buscar</button>
       </form>

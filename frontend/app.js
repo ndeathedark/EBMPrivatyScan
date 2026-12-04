@@ -7,7 +7,7 @@ const STATUS_LABELS = {
   CUMPLE: 'Sin brechas observadas', BRECHA: 'Posible brecha', ALERTA: 'Revisar',
   NO_CONCLUYENTE: 'No concluyente', NO_APLICA: 'No aplica', INFORMATIVO: 'Informativo',
 };
-const state = { user: null, audit: null, tokens: new Map(), authMode: 'login', pendingEmail: null, resendTimer: null };
+const state = { whatsapp: null, user: null, audit: null, tokens: new Map(), authMode: 'login', pendingEmail: null, resendTimer: null };
 const $ = (id) => document.getElementById(id);
 
 // ------------------------------------------------------------------ API
@@ -351,6 +351,7 @@ function renderResult(data) {
     return li;
   }));
   resetContactAsk();
+  renderWhatsApp(data);
 
   show($('emailForm'), false);
   $('btnShowEmail').setAttribute('aria-expanded', 'false');
@@ -432,6 +433,46 @@ async function onContactSubmit(event) {
   } finally {
     $('btnContactSend').disabled = false;
   }
+}
+
+// ------------------------------------------------------------------ WhatsApp de la empresa
+async function loadPublicConfig() {
+  try { state.whatsapp = (await api('/config')).whatsapp_number || null; } catch (_) { state.whatsapp = null; }
+}
+
+function whatsAppMessage(data) {
+  const score = scoreOf(data);
+  const lines = [`Hola, analicé el sitio ${data.url} con EBMPrivatyScan y obtuvo un nivel de seguridad de ${score}%.`];
+  const gaps = (data.findings || []).filter((f) => f.status === 'BRECHA').map((f) => f.category);
+  const review = (data.findings || []).filter((f) => f.status === 'ALERTA').map((f) => f.category);
+  if (gaps.length) lines.push(`Posibles brechas: ${gaps.join(', ')}.`);
+  if (review.length) lines.push(`Puntos por revisar: ${review.join(', ')}.`);
+  if (!gaps.length && !review.length) {
+    const counts = countsOf(data);
+    if (counts.brechas || counts.alertas) {
+      const parts = [];
+      if (counts.brechas) parts.push(plural(counts.brechas, 'posible brecha', 'posibles brechas'));
+      if (counts.alertas) parts.push(plural(counts.alertas, 'punto por revisar', 'puntos por revisar'));
+      lines.push(`Encontré ${parts.join(' y ')}.`);
+    }
+  }
+  lines.push('Me gustaría que me ayuden a corregir las fallas detectadas.');
+  return lines.join('\n');
+}
+
+function renderWhatsApp(data) {
+  const visible = Boolean(state.whatsapp) && Boolean(data) && !isAdmin();
+  show($('waHelp'), visible);
+  if (!visible) return;
+  $('btnWhatsApp').href = `https://wa.me/${state.whatsapp}?text=${encodeURIComponent(whatsAppMessage(data))}`;
+}
+
+function onWhatsAppClick() {
+  const audit = state.audit;
+  if (!audit) return;
+  // Solo se cuenta el clic (conversión); el enlace se abre igual aunque esto falle.
+  api(`/audit/${audit.id}/whatsapp-click`, { method: 'POST', token: state.tokens.get(audit.id) })
+    .catch(() => { /* sin efecto para la persona */ });
 }
 
 async function downloadPdf(auditId) {
@@ -572,12 +613,14 @@ const ADMIN_COLUMNS = {
   users: ['Nombre', 'Correo', 'RUT', 'Celular', 'Empresa', 'Rol', 'Registrado', 'Análisis', 'Última actividad', 'Acciones'],
   sites: ['Sitio', 'Análisis', 'Última seguridad', 'Último análisis', 'Acciones'],
   contacts: ['Nombre', 'Correo', 'Celular', 'Empresa', 'Sitio', 'Seguridad', 'Fecha', 'Estado', 'Acciones'],
+  whatsapp: ['Sitio', 'Clics en WhatsApp', 'Seguridad más baja', 'Con cuenta', 'Último clic'],
 };
 const EMPTY_MESSAGES = {
   audits: 'No hay análisis que coincidan.',
   users: 'No hay usuarios que coincidan.',
   sites: 'No hay páginas analizadas que coincidan.',
   contacts: 'No hay solicitudes de contacto.',
+  whatsapp: 'Aún nadie ha usado el botón de WhatsApp.',
 };
 const adminState = { owner: null };   // { id, email } cuando se filtra el historial por usuario
 
@@ -701,13 +744,21 @@ function contactRow(item) {
   return tr;
 }
 
-const ADMIN_ROWS = { audits: auditRow, users: userRow, sites: siteRow, contacts: contactRow };
+function whatsAppRow(item) {
+  const tr = document.createElement('tr');
+  tr.append(cell(item.site, 'url-cell'), cell(String(item.clicks)), scoreCell(item.security_score),
+            cell(item.has_account ? 'Sí' : 'Invitado'), cell(formatDate(item.last_click)));
+  return tr;
+}
+
+const ADMIN_ROWS = { audits: auditRow, users: userRow, sites: siteRow, contacts: contactRow, whatsapp: whatsAppRow };
 
 function adminPath(mode) {
   const q = encodeURIComponent($('adminQuery').value.trim());
   if (mode === 'users') return `/admin/users?q=${q}`;
   if (mode === 'sites') return `/admin/sites?q=${q}`;
   if (mode === 'contacts') return `/admin/contacts?q=${q}`;
+  if (mode === 'whatsapp') return '/admin/whatsapp';
   const owner = adminState.owner ? `&owner=${encodeURIComponent(adminState.owner.id)}` : '';
   return `/admin/audits?limit=500&q=${q}${owner}`;
 }
@@ -726,6 +777,7 @@ async function loadAdminStats() {
     $('statGuests').textContent = String(stats.guest_audits);
     $('statUsers').textContent = String(stats.users);
     $('statContacts').textContent = String(stats.pending_contacts ?? 0);
+    $('statWhatsApp').textContent = String(stats.whatsapp_clicks ?? 0);
   } catch (err) {
     console.info('No se pudieron cargar las estadísticas:', err.message);
   }
@@ -1079,10 +1131,12 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btnForgot').addEventListener('click', onForgot);
   $('regRut').addEventListener('input', () => { $('regRut').value = formatRut($('regRut').value); });
   $('btnContactYes').addEventListener('click', openContactForm);
+  $('btnWhatsApp').addEventListener('click', onWhatsAppClick);
   $('btnContactNo').addEventListener('click', () => { void onContactNo(); });
   $('btnContactCancel').addEventListener('click', () => { show($('contactForm'), false); show($('contactButtons'), true); });
   $('contactForm').addEventListener('submit', (event) => { void onContactSubmit(event); });
   $('authCancel').addEventListener('click', () => { stopResendTimer(); $('authDialog').close(); });
   $('authForm').addEventListener('submit', (event) => { void onAuthSubmit(event); });
   void refreshSession();
+  void loadPublicConfig();
 });

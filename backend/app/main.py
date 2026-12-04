@@ -110,6 +110,12 @@ async def unhandled_handler(_request: Request, exc: Exception):
     return JSONResponse({"detail": "Ocurrió un error interno. Intenta nuevamente."}, status_code=500)
 
 
+@app.get("/api/v1/config")
+def public_config():
+    """Datos públicos que necesita la interfaz (no contiene secretos)."""
+    return {"whatsapp_number": settings.whatsapp_link_number}
+
+
 @app.get("/api/v1/health")
 def health():
     return {"status": "ok"}
