@@ -7,6 +7,7 @@ Así se comprueba que quien se registra controla ese correo.
 import hmac
 import logging
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -34,7 +35,7 @@ from ..security import (
     hash_verification_code,
     normalize_cl_mobile,
     normalize_company,
-    normalize_full_name,
+    normalize_name_part,
     normalize_rut,
     new_verification_code,
     normalize_email,
@@ -53,7 +54,8 @@ class RegisterRequest(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(max_length=128)
     accept_privacy: bool = False
-    full_name: str = Field(default="", max_length=120)
+    first_names: str = Field(default="", max_length=60)
+    last_names: str = Field(default="", max_length=60)
     rut: str = Field(default="", max_length=14)
     phone: str = Field(default="", max_length=20)
     company: str = Field(default="", max_length=120)
@@ -72,9 +74,14 @@ class ForgotPasswordRequest(BaseModel):
     email: str = Field(max_length=254)
 
 
-class ResetPasswordRequest(BaseModel):
+class VerifyResetCodeRequest(BaseModel):
     email: str = Field(max_length=254)
     code: str = Field(max_length=12)
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str = Field(max_length=254)
+    reset_token: str = Field(max_length=128)
     new_password: str = Field(max_length=128)
 
 
@@ -94,7 +101,8 @@ class DeleteAccountRequest(BaseModel):
 def user_public(user: User) -> dict:
     """Datos de la propia cuenta (nunca la contraseña ni su hash)."""
     return {"id": user.id, "email": user.email, "role": user.role, "created_at": as_aware(user.created_at),
-            "full_name": user.full_name, "rut": user.rut, "phone": user.phone, "company": user.company}
+            "full_name": user.full_name, "first_names": user.first_names, "last_names": user.last_names,
+            "rut": user.rut, "phone": user.phone, "company": user.company}
 
 
 def _mask(email: str) -> str:
@@ -165,8 +173,12 @@ def register(body: RegisterRequest, request: Request, db: Session = Depends(get_
     if not body.accept_privacy:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Debes aceptar la política de privacidad de la plataforma.")
     email = normalize_email(body.email)
+    first_names = normalize_name_part(body.first_names, "nombres")
+    last_names = normalize_name_part(body.last_names, "apellidos")
     profile = {
-        "full_name": normalize_full_name(body.full_name),
+        "first_names": first_names,
+        "last_names": last_names,
+        "full_name": f"{first_names} {last_names}",
         "rut": normalize_rut(body.rut),
         "phone": normalize_cl_mobile(body.phone),
         "company": normalize_company(body.company),
@@ -216,7 +228,7 @@ def verify_email(body: VerifyRequest, request: Request, response: Response, db: 
         db.commit()
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fue posible crear la cuenta con esos datos.")
     user = User(email=email, password_hash=pending.password_hash, role="user", full_name=pending.full_name,
-                rut=pending.rut, phone=pending.phone, company=pending.company)
+                first_names=pending.first_names, last_names=pending.last_names, rut=pending.rut, phone=pending.phone, company=pending.company)
     db.add(user)
     db.delete(pending)
     db.commit()
@@ -319,6 +331,8 @@ def forgot_password(body: ForgotPasswordRequest, request: Request, db: Session =
         reset = PasswordReset(user_id=user.id, code_hash="", expires_at=now)
         db.add(reset)
     reset.code_hash = hash_verification_code(email, code, purpose="reset")
+    reset.token_hash = None
+    reset.verified_at = None
     reset.attempts = 0
     reset.last_sent_at = now
     reset.expires_at = now + timedelta(minutes=settings.verification_code_minutes)
@@ -335,14 +349,12 @@ def forgot_password(body: ForgotPasswordRequest, request: Request, db: Session =
     return response
 
 
-@router.post("/password/reset")
-def reset_password(body: ResetPasswordRequest, request: Request, response: Response, db: Session = Depends(get_db)):
-    """Paso 2: con el código correcto, guarda la contraseña nueva, cierra las demás sesiones e ingresa."""
-    rate_limiter.check(f"reset:{client_ip(request)}", settings.login_rate_per_15min * 2, 900)
-    email = normalize_email(body.email)
-    code = (body.code or "").strip()
-    if not CODE_RE.match(code):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El código tiene 6 dígitos.")
+RESET_TOKEN_MINUTES = 10
+SESSION_EXPIRED_MESSAGE = "La verificación venció. Solicita un código nuevo."
+
+
+def _get_active_reset(db: Session, email: str) -> tuple[User, PasswordReset]:
+    """Cuenta y solicitud de recuperación vigentes, o error genérico (no revela si el correo existe)."""
     user = db.query(User).filter(User.email == email).first()
     reset = db.get(PasswordReset, user.id) if user is not None else None
     if user is None or reset is None or not user.is_active:
@@ -351,7 +363,21 @@ def reset_password(body: ResetPasswordRequest, request: Request, response: Respo
         db.delete(reset)
         db.commit()
         raise HTTPException(status.HTTP_400_BAD_REQUEST, INVALID_CODE_MESSAGE)
-    if not hmac.compare_digest(hash_verification_code(email, code, purpose="reset"), reset.code_hash):
+    return user, reset
+
+
+@router.post("/password/verify-code")
+def verify_reset_code(body: VerifyResetCodeRequest, request: Request, db: Session = Depends(get_db)):
+    """Paso 2: comprueba el código. Si es correcto, entrega un permiso temporal de un solo
+    uso para elegir la contraseña nueva; el código deja de servir."""
+    rate_limiter.check(f"reset:{client_ip(request)}", settings.login_rate_per_15min * 2, 900)
+    email = normalize_email(body.email)
+    code = (body.code or "").strip()
+    if not CODE_RE.match(code):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El código tiene 6 dígitos.")
+    user, reset = _get_active_reset(db, email)
+    if reset.token_hash or not hmac.compare_digest(hash_verification_code(email, code, purpose="reset"),
+                                                   reset.code_hash):
         reset.attempts += 1
         remaining = settings.verification_max_attempts - reset.attempts
         if remaining <= 0:
@@ -363,7 +389,30 @@ def reset_password(body: ResetPasswordRequest, request: Request, response: Respo
         db.commit()
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             f"El código no es correcto. Te quedan {remaining} intento(s).")
-    # El código es correcto: recién ahora se valida la contraseña nueva (no gasta intentos).
+    token = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    reset.token_hash = hash_verification_code(email, token, purpose="reset-token")
+    reset.code_hash = ""                     # el código ya se usó
+    reset.verified_at = now
+    reset.expires_at = now + timedelta(minutes=RESET_TOKEN_MINUTES)
+    db.commit()
+    logger.info("Código de recuperación verificado en la cuenta id=%s", user.id)
+    return {"verified": True, "reset_token": token, "expires_in_minutes": RESET_TOKEN_MINUTES}
+
+
+@router.post("/password/reset")
+def reset_password(body: ResetPasswordRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    """Paso 3: con el permiso del paso 2, guarda la contraseña nueva, cierra las demás sesiones e ingresa."""
+    rate_limiter.check(f"reset-final:{client_ip(request)}", settings.login_rate_per_15min * 2, 900)
+    email = normalize_email(body.email)
+    token = (body.reset_token or "").strip()
+    try:
+        user, reset = _get_active_reset(db, email)
+    except HTTPException as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, SESSION_EXPIRED_MESSAGE) from exc
+    if not token or not reset.token_hash or not hmac.compare_digest(
+            hash_verification_code(email, token, purpose="reset-token"), reset.token_hash):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, SESSION_EXPIRED_MESSAGE)
     validate_password_policy(body.new_password)
     if verify_password(body.new_password, user.password_hash):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "La contraseña nueva debe ser distinta de la anterior.")

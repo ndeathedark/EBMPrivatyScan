@@ -52,6 +52,8 @@ def user_admin_view(user: User, audits: int = 0, last_activity=None) -> dict:
         "id": user.id,
         "email": user.email,
         "full_name": user.full_name,
+        "first_names": user.first_names,
+        "last_names": user.last_names,
         "rut": user.rut,
         "phone": user.phone,
         "company": user.company,

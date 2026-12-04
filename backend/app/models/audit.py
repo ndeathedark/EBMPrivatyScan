@@ -28,7 +28,9 @@ class User(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     # Datos de contacto pedidos por la empresa. Son opcionales en la base porque las
     # cuentas creadas antes de esta versión no los tienen (init_db agrega las columnas).
-    full_name = Column(String(120), nullable=True)
+    full_name = Column(String(120), nullable=True)   # nombres + apellidos (para buscar y mostrar)
+    first_names = Column(String(60), nullable=True)
+    last_names = Column(String(60), nullable=True)
     rut = Column(String(12), nullable=True)          # normalizado: 12345678-5
     phone = Column(String(16), nullable=True)        # normalizado: +56912345678
     company = Column(String(120), nullable=True)
@@ -41,12 +43,18 @@ class User(Base):
 
 
 class PasswordReset(Base):
-    """Solicitud de recuperación de contraseña con un código de 6 dígitos (solo su hash)."""
+    """Solicitud de recuperación de contraseña con un código de 6 dígitos (solo su hash).
+
+    Paso 1: se envía el código. Paso 2: la persona lo verifica y recibe un permiso
+    temporal (token_hash). Paso 3: solo con ese permiso puede guardar la contraseña nueva.
+    """
     __tablename__ = "password_resets"
 
     user_id = Column(Integer, ForeignKey(USERS_ID, ondelete="CASCADE"), primary_key=True)
     code_hash = Column(String(64), nullable=False)
     attempts = Column(Integer, nullable=False, default=0)
+    token_hash = Column(String(64), nullable=True)                 # permiso tras verificar el código
+    verified_at = Column(DateTime(timezone=True), nullable=True)
     last_sent_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
 
@@ -75,6 +83,8 @@ class PendingRegistration(Base):
     code_hash = Column(String(64), nullable=False)
     attempts = Column(Integer, nullable=False, default=0)
     full_name = Column(String(120), nullable=True)
+    first_names = Column(String(60), nullable=True)
+    last_names = Column(String(60), nullable=True)
     rut = Column(String(12), nullable=True)
     phone = Column(String(16), nullable=True)
     company = Column(String(120), nullable=True)
