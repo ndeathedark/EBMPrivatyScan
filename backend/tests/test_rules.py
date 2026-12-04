@@ -85,3 +85,11 @@ def test_generic_legal_page_is_not_taken_as_privacy_policy():
     assert not looks_like_privacy_policy("Aviso legal. Propiedad intelectual del sitio.")
     assert looks_like_privacy_policy("Términos y condiciones. Privacidad: tratamos sus datos personales...")
     assert looks_like_privacy_policy("PolÃ\xadtica de privacidad y datos personales")   # texto mal codificado
+
+
+
+def test_cookie_banner_is_not_taken_as_privacy_policy():
+    dom = dict(FAKE_DOM, privacy_policy={"url": None, "fetched": False})
+    finding = next(f for f in build_findings(FAKE_TLS, dom)[0] if f["category"] == "Política de privacidad")
+    assert finding["status"] == "BRECHA"
+    assert "aviso de cookies" in finding["explanation"] and finding["evidence"]["aviso_de_cookies_encontrado"]
