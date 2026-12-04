@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light dark">
   <title>EBMPrivatyScan: diagnóstico de privacidad web</title>
-  <link rel="stylesheet" href="styles.css?v=2.10">
-  <script src="app.js?v=2.10" defer></script>
+  <link rel="stylesheet" href="styles.css?v=2.11">
+  <script src="app.js?v=2.11" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Saltar al contenido</a>
@@ -65,8 +65,7 @@
         <div class="loading-body">
           <p class="loading-title"><strong>Analizando <span id="loadingHost">el sitio</span></strong>
             <span class="loading-elapsed" id="loadingElapsed">0 s</span></p>
-          <div class="progress" id="progressBar" role="progressbar" aria-label="Avance del análisis"
-               aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="progressFill"></span></div>
+          <progress class="progress" id="progressBar" max="100" value="0" aria-label="Avance del análisis"></progress>
           <ol class="steps" id="loadingSteps"></ol>
           <p class="help">Suele tardar entre 10 y 30 segundos. No se envía nada al sitio ni se modifica.</p>
         </div>
@@ -90,7 +89,7 @@
         <section class="verdict" id="verdict" hidden aria-labelledby="verdictTitle">
           <span class="verdict-icon" id="verdictIcon" aria-hidden="true"></span>
           <div>
-            <h3 id="verdictTitle"></h3>
+            <h3 id="verdictTitle">Resultado del análisis</h3>
             <p id="verdictText"></p>
             <p class="verdict-counts" id="verdictCounts"></p>
           </div>
@@ -158,7 +157,7 @@
               <button type="button" class="btn" id="btnContactCancel">Cancelar</button>
             </div>
           </form>
-          <p class="notice" id="contactMsg" role="status" hidden></p>
+          <output class="notice" id="contactMsg" aria-live="polite" hidden></output>
         </section>
 
         <section class="wa-help" id="waHelp" hidden aria-labelledby="waTitle">

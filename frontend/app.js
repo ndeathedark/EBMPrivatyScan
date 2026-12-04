@@ -143,8 +143,7 @@ function renderSteps(elapsed, done = false) {
 }
 
 function setProgress(pct) {
-  $('progressFill').style.width = `${pct}%`;
-  $('progressBar').setAttribute('aria-valuenow', String(Math.round(pct)));
+  $('progressBar').value = Math.round(pct);
 }
 
 function startLoading(url) {
@@ -320,8 +319,8 @@ function renderVerdict(data, score) {
   show(box);
   // Reinicia la animación de entrada cada vez que se muestra un resultado.
   box.classList.remove('animate');
-  void box.offsetWidth;
-  box.classList.add('animate');
+  // Dos cuadros de animación: el navegador aplica el cambio y vuelve a iniciar la animación.
+  requestAnimationFrame(() => requestAnimationFrame(() => box.classList.add('animate')));
 }
 
 function resultTitle(data) {
@@ -948,14 +947,21 @@ function rutIsValid(value) {
     factor = factor === 7 ? 2 : factor + 1;
   }
   const expected = 11 - (total % 11);
-  const dv = expected === 11 ? '0' : expected === 10 ? 'K' : String(expected);
+  const specialDv = { 11: '0', 10: 'K' };
+  const dv = specialDv[expected] ?? String(expected);
   return dv === match[2];
 }
 
 function formatRut(value) {
   const clean = value.replace(/[^\dkK]/g, '').toUpperCase().slice(0, 9);
   if (clean.length < 2) return clean;
-  const body = clean.slice(0, -1).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  // Puntos cada tres dígitos desde la derecha (sin expresiones regulares con retroceso).
+  const digits = clean.slice(0, -1);
+  let body = '';
+  for (let i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 === 0) body += '.';
+    body += digits[i];
+  }
   return `${body}-${clean.slice(-1)}`;
 }
 
