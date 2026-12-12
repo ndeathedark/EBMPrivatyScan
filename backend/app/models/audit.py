@@ -38,6 +38,7 @@ class User(Base):
     audits = relationship("AuditRecord", back_populates="owner", cascade=CASCADE_ALL)
     # Tablas propias (no requieren migrar "users"); se borran junto con la cuenta.
     password_reset = relationship("PasswordReset", uselist=False, cascade=CASCADE_ALL)
+    account_deletion = relationship("AccountDeletion", uselist=False, cascade=CASCADE_ALL)
     security = relationship("UserSecurity", uselist=False, cascade=CASCADE_ALL)
     contact_requests = relationship("ContactRequest", cascade=CASCADE_ALL)
 
@@ -55,6 +56,18 @@ class PasswordReset(Base):
     attempts = Column(Integer, nullable=False, default=0)
     token_hash = Column(String(64), nullable=True)                 # permiso tras verificar el código
     verified_at = Column(DateTime(timezone=True), nullable=True)
+    last_sent_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class AccountDeletion(Base):
+    """Solicitud de eliminación de cuenta: tras confirmar la contraseña se envía un código
+    de 6 dígitos al correo (solo se guarda su hash) y la cuenta se borra al ingresarlo."""
+    __tablename__ = "account_deletions"
+
+    user_id = Column(Integer, ForeignKey(USERS_ID, ondelete="CASCADE"), primary_key=True)
+    code_hash = Column(String(64), nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
     last_sent_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
 

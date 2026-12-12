@@ -1,11 +1,11 @@
 from datetime import datetime, timedelta, timezone
 
 from app.database import SessionLocal
-from app.models.audit import AuditRecord, PasswordReset, PendingRegistration, User
+from app.models.audit import AccountDeletion, AuditRecord, PasswordReset, PendingRegistration, User
 from app.security import hash_password
 from app.services.retention import purge_expired
 
-from .conftest import CHANGED_NOTICES, CSRF, RESET_CODES, SENT_CODES
+from .conftest import CHANGED_NOTICES, CSRF, DELETE_CODES, DELETED_NOTICES, RESET_CODES, SENT_CODES
 
 AUDIT = {"url": "https://ejemplo.cl", "authorized": True}
 STRONG = "ClaveSegura2026"
@@ -175,10 +175,74 @@ def test_delete_audit_and_account(client):
     data = guest_audit(client)
     assert client.delete(f"/api/v1/audit/{data['id']}", headers=CSRF).status_code == 200
     guest_audit(client)
-    r = client.request("DELETE", "/api/v1/auth/me", json={"password": STRONG}, headers=CSRF)
+    r = client.post("/api/v1/auth/me/delete-code", json={"password": STRONG}, headers=CSRF)
     assert r.status_code == 200
+    assert r.json()["email"] == "c***@empresa.cl"
+    code = DELETE_CODES["carla@empresa.cl"][-1]
+    with SessionLocal() as db:
+        row = db.query(AccountDeletion).one()
+        assert code not in row.code_hash                    # solo se guarda el hash del código
+    r = client.request("DELETE", "/api/v1/auth/me", json={"code": code}, headers=CSRF)
+    assert r.status_code == 200
+    assert DELETED_NOTICES == ["carla@empresa.cl"]
+    assert client.get("/api/v1/auth/me").json() == {"authenticated": False}
     with SessionLocal() as db:
         assert db.query(User).filter(User.email == "carla@empresa.cl").first() is None
+        assert db.query(AccountDeletion).count() == 0
+
+
+def delete_account(client, code):
+    return client.request("DELETE", "/api/v1/auth/me", json={"code": code}, headers=CSRF)
+
+
+def test_delete_account_requires_password_and_email_code(client):
+    register(client, "delia@empresa.cl")
+    # Sin pedir el código no se puede eliminar, ni con la contraseña (el método antiguo).
+    assert delete_account(client, "123456").status_code == 400
+    r = client.request("DELETE", "/api/v1/auth/me", json={"password": STRONG}, headers=CSRF)
+    assert r.status_code == 422
+    # Contraseña incorrecta: no se envía código.
+    r = client.post("/api/v1/auth/me/delete-code", json={"password": "Incorrecta2026x"}, headers=CSRF)
+    assert r.status_code == 403
+    assert "delia@empresa.cl" not in DELETE_CODES
+    # El reenvío solo funciona después de confirmar la contraseña.
+    assert client.post("/api/v1/auth/me/delete-code/resend", headers=CSRF).status_code == 400
+    client.post("/api/v1/auth/me/delete-code", json={"password": STRONG}, headers=CSRF)
+    code = DELETE_CODES["delia@empresa.cl"][-1]
+    r = client.post("/api/v1/auth/me/delete-code/resend", headers=CSRF)     # dentro de la espera
+    assert r.status_code == 429
+    assert "Espera" in r.json()["detail"]
+    # Códigos incorrectos: se descuentan intentos y al quinto se anula la solicitud.
+    for remaining in (4, 3, 2, 1):
+        assert f"Te quedan {remaining}" in delete_account(client, wrong_code(code)).json()["detail"]
+    assert "Superaste" in delete_account(client, wrong_code(code)).json()["detail"]
+    assert delete_account(client, code).status_code == 400           # el código anulado ya no sirve
+    # Código vencido.
+    client.post("/api/v1/auth/me/delete-code", json={"password": STRONG}, headers=CSRF)
+    code = DELETE_CODES["delia@empresa.cl"][-1]
+    with SessionLocal() as db:
+        db.query(AccountDeletion).one().expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db.commit()
+    assert delete_account(client, code).status_code == 400
+    # Reenvío pasada la espera: solo vale el código nuevo.
+    client.post("/api/v1/auth/me/delete-code", json={"password": STRONG}, headers=CSRF)
+    with SessionLocal() as db:
+        db.query(AccountDeletion).one().last_sent_at = datetime.now(timezone.utc) - timedelta(minutes=2)
+        db.commit()
+    assert client.post("/api/v1/auth/me/delete-code/resend", headers=CSRF).status_code == 200
+    old, new = DELETE_CODES["delia@empresa.cl"][-2:]
+    if old != new:
+        assert delete_account(client, old).status_code == 400
+    with SessionLocal() as db:
+        assert db.query(User).filter(User.email == "delia@empresa.cl").first() is not None   # sigue existiendo
+    assert delete_account(client, new).status_code == 200
+    assert login(client, "delia@empresa.cl", STRONG).status_code == 401
+
+
+def test_delete_code_needs_session(client):
+    r = client.post("/api/v1/auth/me/delete-code", json={"password": STRONG}, headers=CSRF)
+    assert r.status_code == 401
+    assert delete_account(client, "123456").status_code == 401
 
 
 def test_email_not_configured_is_reported(client):

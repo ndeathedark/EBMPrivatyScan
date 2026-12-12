@@ -24,6 +24,8 @@ CSRF = {"X-Requested-With": "EBMPrivatyScan"}
 # Códigos "enviados" durante cada prueba: {correo: [códigos]} y avisos de cambio de contraseña
 SENT_CODES: dict[str, list[str]] = {}
 RESET_CODES: dict[str, list[str]] = {}
+DELETE_CODES: dict[str, list[str]] = {}
+DELETED_NOTICES: list = []
 CHANGED_NOTICES: list[str] = []
 
 FAKE_TARGET = {"url": "https://ejemplo.cl/", "scheme": "https", "hostname": "ejemplo.cl", "port": 443,
@@ -70,12 +72,19 @@ def _mock_network(monkeypatch):
     def fake_send_reset(to_address, code, minutes):
         RESET_CODES.setdefault(to_address, []).append(code)
 
+    def fake_send_delete(to_address, code, minutes):
+        DELETE_CODES.setdefault(to_address, []).append(code)
+
     SENT_CODES.clear()
     RESET_CODES.clear()
+    DELETE_CODES.clear()
+    DELETED_NOTICES.clear()
     CHANGED_NOTICES.clear()
     monkeypatch.setattr(auth_router, "send_verification_email", fake_send_code)
     monkeypatch.setattr(auth_router, "send_password_reset_email", fake_send_reset)
     monkeypatch.setattr(auth_router, "send_password_changed_email", CHANGED_NOTICES.append)
+    monkeypatch.setattr(auth_router, "send_account_deletion_email", fake_send_delete)
+    monkeypatch.setattr(auth_router, "send_account_deleted_email", DELETED_NOTICES.append)
     rate_limiter.reset()
 
 

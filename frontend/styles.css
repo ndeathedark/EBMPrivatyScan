@@ -190,8 +190,14 @@ input:focus-visible { outline-offset: 0; }
 .risk-pill { font-weight: 700; font-variant-numeric: tabular-nums; }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .row-actions .btn { padding: 6px 10px; font-size: .85rem; }
-.danger-zone { margin-top: 36px; border-top: 1px solid var(--line); padding-top: 16px; }
-.danger-zone summary { cursor: pointer; color: var(--gap); font-weight: 600; }
+.danger-zone { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 16px; }
+.danger-zone .btn-danger-quiet { padding-left: 0; padding-right: 0; border-color: transparent; background: transparent; font-weight: 600; }
+.danger-zone .btn-danger-quiet:hover { text-decoration: underline; }
+.danger-zone form { padding: 16px; border: 1px solid color-mix(in srgb, var(--gap) 55%, transparent); border-radius: var(--radius);
+  background: var(--tint-gap); }
+.danger-zone .danger-title { font-size: 1.1rem; color: var(--gap); margin-bottom: 6px; }
+.danger-zone .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.danger-zone .notice { margin-top: 12px; }
 
 /* ---------- Diálogo ---------- */
 dialog { border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: var(--radius); padding: 28px;

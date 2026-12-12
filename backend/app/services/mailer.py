@@ -70,6 +70,40 @@ def send_password_reset_email(to_address: str, code: str, minutes: int) -> None:
     _deliver(msg)
 
 
+def send_account_deletion_email(to_address: str, code: str, minutes: int) -> None:
+    if not settings.smtp_enabled:
+        raise MailNotConfiguredError(MAIL_NOT_CONFIGURED)
+    msg = EmailMessage()
+    msg["Subject"] = f"{code} es tu código para eliminar tu cuenta de EBMPrivatyScan"
+    msg["From"] = settings.smtp_from
+    msg["To"] = to_address
+    msg.set_content(
+        "Hola:\n\n"
+        "Recibimos una solicitud para ELIMINAR tu cuenta de EBMPrivatyScan junto con todos tus análisis.\n"
+        "Si estás de acuerdo, ingresa este código en la plataforma:\n\n"
+        f"    {code}\n\n"
+        f"El código vence en {minutes} minutos y solo sirve una vez. La eliminación es permanente.\n\n"
+        "Si no lo pediste tú, no ingreses el código y cambia tu contraseña: alguien más podría\n"
+        "conocerla. Tu cuenta no se elimina sin este código.\n"
+    )
+    _deliver(msg)
+
+
+def send_account_deleted_email(to_address: str) -> None:
+    if not settings.smtp_enabled:
+        raise MailNotConfiguredError(MAIL_NOT_CONFIGURED)
+    msg = EmailMessage()
+    msg["Subject"] = "Tu cuenta de EBMPrivatyScan fue eliminada"
+    msg["From"] = settings.smtp_from
+    msg["To"] = to_address
+    msg.set_content(
+        "Hola:\n\n"
+        "Tu cuenta de EBMPrivatyScan y todos tus análisis fueron eliminados de forma permanente.\n"
+        "Si quieres volver a usar la plataforma, puedes crear una cuenta nueva cuando quieras.\n"
+    )
+    _deliver(msg)
+
+
 def send_password_changed_email(to_address: str) -> None:
     if not settings.smtp_enabled:
         raise MailNotConfiguredError(MAIL_NOT_CONFIGURED)
