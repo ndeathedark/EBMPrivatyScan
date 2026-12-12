@@ -283,14 +283,15 @@ const VERDICTS = {
   high: {
     icon: '!',
     title: 'Riesgo alto: tu sitio podría estar exponiendo datos de tus clientes',
-    text: 'La Ley N° 21.719 está vigente desde el 1 de diciembre de 2026 y contempla multas de hasta 20.000 UTM '
-      + 'para las infracciones gravísimas. Los puntos marcados como «Posible brecha» deberían corregirse cuanto antes.',
+    text: 'La Ley N° 21.719 entra en vigencia el 15 de octubre de 2027 (fecha fijada por la Ley N° 21.855) y contempla '
+      + 'multas de hasta 20.000 UTM para las infracciones gravísimas. Los puntos marcados como «Posible brecha» '
+      + 'deberían corregirse antes de esa fecha.',
   },
   medium: {
     icon: '!',
     title: 'Riesgo medio: hay puntos que conviene corregir pronto',
-    text: 'Desde el 1 de diciembre de 2026 la Ley N° 21.719 sanciona las infracciones leves con multas de hasta '
-      + '5.000 UTM y las graves con hasta 10.000 UTM. Revisa los puntos marcados antes de que se conviertan en un problema.',
+    text: 'Desde el 15 de octubre de 2027 la Ley N° 21.719 sancionará las infracciones leves con multas de hasta '
+      + '5.000 UTM y las graves con hasta 10.000 UTM. Aprovecha el plazo para corregir los puntos marcados.',
   },
   low: {
     icon: '✓',
@@ -595,18 +596,112 @@ async function loadHistory() {
   }
 }
 
+// Eliminar la cuenta en dos pasos: contraseña y luego el código enviado al correo.
+const deleteState = { timer: null };
+
+function stopDeleteTimer() {
+  if (deleteState.timer) clearInterval(deleteState.timer);
+  deleteState.timer = null;
+  $('deleteResendTimer').textContent = '';
+  $('btnDeleteResend').disabled = false;
+}
+
+function startDeleteTimer(seconds) {
+  stopDeleteTimer();
+  let left = Math.max(1, Math.round(seconds));
+  const tick = () => { $('deleteResendTimer').textContent = `Podrás pedir otro código en ${left} s`; };
+  $('btnDeleteResend').disabled = true;
+  tick();
+  deleteState.timer = setInterval(() => {
+    left -= 1;
+    if (left <= 0) { stopDeleteTimer(); return; }
+    tick();
+  }, 1000);
+}
+
+function setDeleteStep(step) {
+  show($('deleteStep1'), step === 1);
+  show($('deleteStep2'), step === 2);
+  message($('deleteMsg'), '');
+  $((step === 1) ? 'deletePassword' : 'deleteCode').focus();
+}
+
+function openDeleteForm() {
+  show($('deleteAccountForm'), true);
+  show($('btnStartDelete'), false);
+  $('btnStartDelete').setAttribute('aria-expanded', 'true');
+  $('deletePassword').value = '';
+  $('deleteCode').value = '';
+  setDeleteStep(1);
+}
+
+function closeDeleteForm() {
+  stopDeleteTimer();
+  $('deletePassword').value = '';
+  $('deleteCode').value = '';
+  hidePasswords();
+  message($('deleteMsg'), '');
+  show($('deleteAccountForm'), false);
+  show($('btnStartDelete'), true);
+  $('btnStartDelete').setAttribute('aria-expanded', 'false');
+}
+
+function showDeleteCodeStep(data) {
+  $('deleteEmail').textContent = data.email;
+  $('deleteMinutes').textContent = String(data.expires_in_minutes);
+  $('deletePassword').value = '';
+  hidePasswords();
+  setDeleteStep(2);
+  startDeleteTimer(data.resend_after_seconds);
+}
+
+async function requestDeleteCode() {
+  const password = $('deletePassword').value;
+  if (!password) { message($('deleteMsg'), 'Escribe tu contraseña.', 'error'); $('deletePassword').focus(); return; }
+  showDeleteCodeStep(await api('/auth/me/delete-code', { method: 'POST', body: { password } }));
+}
+
+async function confirmDeleteAccount() {
+  const code = $('deleteCode').value.replace(/\D/g, '');
+  if (code.length !== 6) { message($('deleteMsg'), 'Ingresa los 6 dígitos del código.', 'error'); $('deleteCode').focus(); return; }
+  try {
+    await api('/auth/me', { method: 'DELETE', body: { code } });
+  } catch (err) {
+    // Código vencido o demasiados intentos: hay que volver a confirmar la contraseña.
+    if (/solicita|primero/i.test(err.message)) { stopDeleteTimer(); setDeleteStep(1); }
+    throw err;
+  }
+  closeDeleteForm();
+  state.user = null;
+  renderSession();
+  setView('evaluator');
+  message($('formError'), 'Tu cuenta y todos tus análisis fueron eliminados. Te enviamos una confirmación al correo.', 'ok');
+}
+
 async function onDeleteAccount(event) {
   event.preventDefault();
-  const password = $('deletePassword').value;
-  if (!password) return;
-  if (!confirm('Esta acción elimina tu cuenta y todos tus análisis. ¿Continuar?')) return;
+  const step2 = !$('deleteStep2').hidden;
+  const button = $(step2 ? 'btnDeleteConfirm' : 'btnDeleteSendCode');
+  button.disabled = true;
   try {
-    await api('/auth/me', { method: 'DELETE', body: { password } });
-    state.user = null;
-    renderSession();
-    setView('evaluator');
-    message($('formError'), 'Tu cuenta y tus análisis fueron eliminados.', 'ok');
-  } catch (err) { alert('No se pudo eliminar la cuenta: ' + err.message); }
+    await (step2 ? confirmDeleteAccount() : requestDeleteCode());
+  } catch (err) {
+    message($('deleteMsg'), err.message, 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function onDeleteResend() {
+  try {
+    const data = await api('/auth/me/delete-code/resend', { method: 'POST' });
+    $('deleteCode').value = '';
+    startDeleteTimer(data.resend_after_seconds);
+    message($('deleteMsg'), 'Te enviamos un código nuevo. El anterior ya no sirve.', 'ok');
+  } catch (err) {
+    if (/primero/i.test(err.message)) setDeleteStep(1);
+    message($('deleteMsg'), err.message, 'error');
+  }
 }
 
 // ------------------------------------------------------------------ Administración
@@ -1178,6 +1273,9 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btnUnlockRegister').addEventListener('click', () => openAuth('register'));
   $('btnUnlockLogin').addEventListener('click', () => openAuth('login'));
   $('deleteAccountForm').addEventListener('submit', (event) => { void onDeleteAccount(event); });
+  $('btnStartDelete').addEventListener('click', openDeleteForm);
+  $('btnDeleteResend').addEventListener('click', () => { void onDeleteResend(); });
+  document.querySelectorAll('[data-delete-cancel]').forEach((b) => b.addEventListener('click', closeDeleteForm));
   $('btnLogin').addEventListener('click', () => openAuth('login'));
   $('btnLogout').addEventListener('click', () => { void onLogout(); });
   $('authSwitch').addEventListener('click', onAuthSwitch);

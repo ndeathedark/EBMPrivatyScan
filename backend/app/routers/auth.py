@@ -16,11 +16,13 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
-from ..models.audit import PasswordReset, PendingRegistration, User
+from ..models.audit import AccountDeletion, PasswordReset, PendingRegistration, User
 from ..services.mailer import (
     MailDeliveryError,
     MailNotConfiguredError,
     send_password_changed_email,
+    send_account_deleted_email,
+    send_account_deletion_email,
     send_password_reset_email,
     send_verification_email,
 )
@@ -94,8 +96,12 @@ class LoginRequest(BaseModel):
     password: str = Field(max_length=128)
 
 
-class DeleteAccountRequest(BaseModel):
+class DeleteCodeRequest(BaseModel):
     password: str = Field(max_length=128)
+
+
+class DeleteAccountRequest(BaseModel):
+    code: str = Field(max_length=12)
 
 
 def user_public(user: User) -> dict:
@@ -113,15 +119,16 @@ def _mask(email: str) -> str:
 def _deliver_code(email: str, code: str, purpose: str = "register") -> None:
     """Envía el código. Sin SMTP en desarrollo, lo escribe en el log del backend para
     poder probar (docker compose logs backend); en producción el SMTP es obligatorio."""
-    reset = purpose == "reset"
+    senders = {"register": (send_verification_email, "Código de verificación"),
+               "reset": (send_password_reset_email, "Código de recuperación"),
+               "delete": (send_account_deletion_email, "Código para eliminar la cuenta")}
+    sender, label = senders[purpose]
     try:
-        sender = send_password_reset_email if reset else send_verification_email
         sender(email, code, settings.verification_code_minutes)
     except MailNotConfiguredError as exc:
         if settings.is_production:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
                                 "Esta función no está disponible: falta configurar el envío de correo.") from exc
-        label = "Código de recuperación" if reset else "Código de verificación"
         logger.warning("SMTP no configurado (solo desarrollo). %s para %s: %s", label, _mask(email), code)
     except MailDeliveryError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY,
@@ -284,16 +291,89 @@ def me(user: User | None = Depends(get_optional_user)):
     return {"authenticated": True, "user": user_public(user)}
 
 
+# ---------------------------------------------------------- eliminación de la cuenta
+def _send_delete_code(db: Session, user: User, deletion: AccountDeletion | None) -> dict:
+    """Genera y envía un código nuevo para eliminar la cuenta (con espera mínima entre envíos)."""
+    now = datetime.now(timezone.utc)
+    wait = settings.verification_resend_seconds
+    if deletion is not None and (now - as_aware(deletion.last_sent_at)).total_seconds() < wait:
+        left = int(wait - (now - as_aware(deletion.last_sent_at)).total_seconds()) + 1
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            f"Espera {left} segundos antes de pedir otro código.")
+    rate_limiter.check(f"delete-email:{user.id}", 5, 3600)
+    code = new_verification_code()
+    if deletion is None:
+        deletion = AccountDeletion(user_id=user.id, code_hash="", expires_at=now)
+        db.add(deletion)
+    deletion.code_hash = hash_verification_code(user.email, code, purpose="delete")
+    deletion.attempts = 0
+    deletion.last_sent_at = now
+    deletion.expires_at = now + timedelta(minutes=settings.verification_code_minutes)
+    db.commit()
+    try:
+        _deliver_code(user.email, code, purpose="delete")
+    except HTTPException:
+        db.delete(deletion)
+        db.commit()
+        raise
+    logger.info("Código para eliminar la cuenta enviado a la cuenta id=%s", user.id)
+    return {"sent": True, "email": _mask(user.email),
+            "expires_in_minutes": settings.verification_code_minutes, "resend_after_seconds": wait}
+
+
+@router.post("/me/delete-code")
+def request_delete_code(body: DeleteCodeRequest, user: User = Depends(require_user), db: Session = Depends(get_db)):
+    """Paso 1 de la eliminación: confirma la contraseña y envía un código al correo de la cuenta."""
+    rate_limiter.check(f"delete-pw:{user.id}", settings.login_rate_per_15min, 900)
+    if not verify_password(body.password, user.password_hash):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "La contraseña no es correcta.")
+    return _send_delete_code(db, user, db.get(AccountDeletion, user.id))
+
+
+@router.post("/me/delete-code/resend")
+def resend_delete_code(user: User = Depends(require_user), db: Session = Depends(get_db)):
+    """Reenvía el código. Solo funciona si la contraseña ya se confirmó en el paso 1."""
+    deletion = db.get(AccountDeletion, user.id)
+    if deletion is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Primero confirma tu contraseña.")
+    return _send_delete_code(db, user, deletion)
+
+
 @router.delete("/me")
 def delete_account(body: DeleteAccountRequest, response: Response,
                    user: User = Depends(require_user), db: Session = Depends(get_db)):
-    """Supresión de la cuenta y de todas sus auditorías (derecho de supresión)."""
-    if not verify_password(body.password, user.password_hash):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "La contraseña no es correcta.")
+    """Paso 2: con el código del correo, elimina la cuenta y todos sus análisis (derecho de supresión)."""
+    code = (body.code or "").strip()
+    if not CODE_RE.match(code):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El código tiene 6 dígitos.")
+    deletion = db.get(AccountDeletion, user.id)
+    if deletion is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Primero confirma tu contraseña para recibir el código.")
+    if as_aware(deletion.expires_at) < datetime.now(timezone.utc):
+        db.delete(deletion)
+        db.commit()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, INVALID_CODE_MESSAGE)
+    if not hmac.compare_digest(hash_verification_code(user.email, code, purpose="delete"), deletion.code_hash):
+        deletion.attempts += 1
+        remaining = settings.verification_max_attempts - deletion.attempts
+        if remaining <= 0:
+            db.delete(deletion)
+            db.commit()
+            logger.warning("Eliminación de cuenta anulada por intentos fallidos id=%s", user.id)
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                "Superaste el número de intentos. Solicita un código nuevo.")
+        db.commit()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"El código no es correcto. Te quedan {remaining} intento(s).")
+    email, user_id = user.email, user.id
     db.delete(user)
     db.commit()
     clear_session(response)
-    logger.info("Cuenta eliminada id=%s", user.id)
+    logger.info("Cuenta eliminada id=%s", user_id)
+    try:
+        send_account_deleted_email(email)
+    except (MailNotConfiguredError, MailDeliveryError):
+        pass    # el aviso es informativo: la cuenta ya se eliminó
     return {"ok": True}
 
 # ------------------------------------------------------- recuperación de contraseña
